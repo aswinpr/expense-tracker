@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
+from .analytics import build_analytics_payload
 from .filters import TransactionFilter
 from .models import CREDIT_PAYMENT_WAYS, EntryType, Transaction, UserCategory
 from .serializers import (
@@ -254,6 +255,14 @@ class TransactionViewSet(viewsets.ModelViewSet):
                     for row in yearly_rows
                 ],
             },
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=["get"], url_path="analytics")
+    def analytics(self, request):
+        qs = self._get_filtered_queryset()
+        return Response(
+            build_analytics_payload(qs, request.query_params),
             status=status.HTTP_200_OK,
         )
 

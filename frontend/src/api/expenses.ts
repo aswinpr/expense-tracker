@@ -82,6 +82,60 @@ export interface SummaryResponse {
   yearly_totals: PeriodSummary[];
 }
 
+export interface KpiSummary {
+  total_inflows: string;
+  total_outflows: string;
+  net_savings: string;
+  credit_usage: string;
+  average_daily_spend: string;
+  highest_spending_day: { date: string; amount: string } | null;
+  top_category: { id: number; name: string; amount: string } | null;
+  most_used_payment_way: {
+    payment_way: PaymentWay;
+    count: number;
+    amount: string;
+  } | null;
+}
+
+export interface DailySeriesPoint {
+  date: string;
+  outflows: string;
+  inflows: string;
+}
+
+export interface MonthlySeriesPoint {
+  year: number;
+  month: number;
+  label: string;
+  expenses: string;
+  inflows: string;
+  net: string;
+}
+
+export interface CategoryBreakdownItem {
+  category_id: number;
+  category_name: string;
+  amount: string;
+  percentage: string;
+  count: number;
+}
+
+export interface PaymentWayBreakdownItem {
+  payment_way: PaymentWay;
+  amount: string;
+  count: number;
+  is_credit: boolean;
+  is_inflow: boolean;
+}
+
+export interface AnalyticsResponse {
+  kpi_summary: KpiSummary;
+  daily_series: DailySeriesPoint[];
+  monthly_series: MonthlySeriesPoint[];
+  category_breakdown: CategoryBreakdownItem[];
+  payment_way_breakdown: PaymentWayBreakdownItem[];
+}
+
 function buildQueryParams(filters: TransactionFilters): Record<string, string> {
   const params: Record<string, string> = {};
   (Object.keys(filters) as (keyof TransactionFilters)[]).forEach((key) => {
@@ -141,6 +195,18 @@ export async function fetchSummary(
   const res = await apiClient.get<SummaryResponse>("/transactions/summary/", {
     params: buildQueryParams(filters),
   });
+  return res.data;
+}
+
+export async function fetchAnalytics(
+  filters: TransactionFilters = {}
+): Promise<AnalyticsResponse> {
+  const res = await apiClient.get<AnalyticsResponse>(
+    "/transactions/analytics/",
+    {
+      params: buildQueryParams(filters),
+    }
+  );
   return res.data;
 }
 

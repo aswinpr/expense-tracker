@@ -14,10 +14,12 @@ import DailyGroupedList from "../components/DailyGroupedList";
 import FilterBar from "../components/FilterBar";
 import SummaryCards from "../components/SummaryCards";
 import TransactionFormModal from "../components/TransactionFormModal";
+import AnalyticsView from "../components/analytics/AnalyticsView";
 import { useAuth } from "../context/AuthContext";
 
 export default function DashboardPage() {
   const { user, logout } = useAuth();
+  const [activeTab, setActiveTab] = useState<"ledger" | "analytics">("ledger");
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
@@ -149,38 +151,72 @@ export default function DashboardPage() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 space-y-6">
-        <SummaryCards summary={summary} />
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+          <button
+            type="button"
+            onClick={() => setActiveTab("ledger")}
+            className={`rounded-lg px-4 py-1.5 text-sm font-medium ${
+              activeTab === "ledger"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Ledger
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("analytics")}
+            className={`rounded-lg px-4 py-1.5 text-sm font-medium ${
+              activeTab === "analytics"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Analytics &amp; Graphs
+          </button>
+        </div>
 
-        <FilterBar
-          filters={filters}
-          categories={categories}
-          availableYears={availableYears}
-          onChange={setFilters}
-          onClear={() => setFilters({})}
-        />
-
-        {error && (
-          <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-            {error}
-          </div>
-        )}
-
-        {loading ? (
-          <div className="rounded-xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-500">
-            Loading transactions...
-          </div>
-        ) : (
-          <DailyGroupedList
-            transactions={transactions}
-            dailyTotals={summary?.daily_totals || []}
-            onEdit={(tx) => {
-              setEditingTx(tx);
-              setIsFormOpen(true);
-            }}
-            onDelete={handleDelete}
-            onClearFilters={() => setFilters({})}
-            hasActiveFilters={hasActiveFilters}
+        {activeTab === "analytics" ? (
+          <AnalyticsView
+            categories={categories}
+            availableYears={availableYears}
           />
+        ) : (
+          <>
+            <SummaryCards summary={summary} />
+
+            <FilterBar
+              filters={filters}
+              categories={categories}
+              availableYears={availableYears}
+              onChange={setFilters}
+              onClear={() => setFilters({})}
+            />
+
+            {error && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
+                {error}
+              </div>
+            )}
+
+            {loading ? (
+              <div className="rounded-xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-500">
+                Loading transactions...
+              </div>
+            ) : (
+              <DailyGroupedList
+                transactions={transactions}
+                dailyTotals={summary?.daily_totals || []}
+                onEdit={(tx) => {
+                  setEditingTx(tx);
+                  setIsFormOpen(true);
+                }}
+                onDelete={handleDelete}
+                onClearFilters={() => setFilters({})}
+                hasActiveFilters={hasActiveFilters}
+              />
+            )}
+          </>
         )}
       </main>
 
