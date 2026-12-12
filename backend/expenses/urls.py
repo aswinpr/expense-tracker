@@ -6,6 +6,7 @@ from .views import (
     HealthView,
     LoginView,
     MeView,
+    PaymentWayView,
     RefreshView,
     RegisterView,
     TransactionViewSet,
@@ -21,5 +22,6 @@ urlpatterns = [
     path("auth/login/", LoginView.as_view(), name="auth-login"),
     path("auth/refresh/", RefreshView.as_view(), name="auth-refresh"),
     path("auth/me/", MeView.as_view(), name="auth-me"),
+    path("payment-ways/", PaymentWayView.as_view(), name="payment-ways"),
     path("", include(router.urls)),
 ]

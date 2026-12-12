@@ -2,7 +2,7 @@ import django_filters
 from django import forms
 from django.core.exceptions import ValidationError
 
-from .models import PaymentWay, Transaction
+from .models import Transaction
 
 
 class TransactionFilterForm(forms.Form):
@@ -31,8 +31,8 @@ class TransactionFilter(django_filters.FilterSet):
     year = django_filters.NumberFilter(
         field_name="transaction_date", lookup_expr="year"
     )
-    payment_way = django_filters.ChoiceFilter(
-        field_name="payment_way", choices=PaymentWay.choices
+    payment_way = django_filters.CharFilter(
+        field_name="payment_way", lookup_expr="exact"
     )
     category = django_filters.NumberFilter(field_name="category_id")
     search = django_filters.CharFilter(field_name="notes", lookup_expr="icontains")

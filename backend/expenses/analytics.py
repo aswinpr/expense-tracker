@@ -9,6 +9,7 @@ from .models import (
     CREDIT_PAYMENT_WAYS,
     INFLOW_PAYMENT_WAYS,
     EntryType,
+    UserPaymentWay,
 )
 
 ZERO = Decimal("0.00")
@@ -71,7 +72,7 @@ def _compute_period_days(qs, query_params) -> int:
     return max((max(dates) - min(dates)).days + 1, 1)
 
 
-def build_analytics_payload(qs, query_params) -> dict:
+def build_analytics_payload(qs, query_params, user=None) -> dict:
     """Build single-response analytics payload using conditional SQL aggregations."""
     overall = qs.aggregate(
         total_inflows=Coalesce(
@@ -254,13 +255,24 @@ def build_analytics_payload(qs, query_params) -> dict:
         .order_by("-amount", "payment_way")
     )
 
+    custom_inflow_ways = set()
+    if user is not None and user.is_authenticated:
+        custom_inflow_ways = set(
+            UserPaymentWay.objects.filter(
+                user=user, default_entry_type=EntryType.INCOME
+            ).values_list("name", flat=True)
+        )
+
     payment_way_breakdown = [
         {
             "payment_way": row["payment_way"],
             "amount": _fmt(row["amount"]),
             "count": row["count"],
             "is_credit": row["payment_way"] in CREDIT_PAYMENT_WAYS,
-            "is_inflow": row["payment_way"] in INFLOW_PAYMENT_WAYS,
+            "is_inflow": (
+                row["payment_way"] in INFLOW_PAYMENT_WAYS
+                or row["payment_way"] in custom_inflow_ways
+            ),
         }
         for row in pay_rows
     ]

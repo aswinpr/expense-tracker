@@ -1,15 +1,10 @@
 <!--
 Sync Impact Report
-- Version change: template (unversioned) -> 1.0.0
-- Modified principles:
-  - [PRINCIPLE_1_NAME] -> I. Exact Financial Precision & INR Formatting (NON-NEGOTIABLE)
-  - [PRINCIPLE_2_NAME] -> II. Multi-Year Data Durability & Persistence
-  - [PRINCIPLE_3_NAME] -> III. Query Performance & Composite Indexing
-  - [PRINCIPLE_4_NAME] -> IV. Strict Validation & User Isolation
-  - [PRINCIPLE_5_NAME] -> V. Automated Endpoint Testing (NON-NEGOTIABLE)
-- Added sections:
-  - Technology Stack & Architecture Constraints
-  - Development Workflow & Quality Gates
+- Version change: 1.0.0 -> 1.1.0
+- Modified principles: None
+- Modified sections:
+  - Technology Stack & Architecture Constraints: Frontend stack updated to plain JavaScript (ES2022+) with .jsx and .js files (no TypeScript)
+- Added sections: None
 - Removed sections: None
 - Follow-up TODOs: None
 -->
@@ -49,7 +44,7 @@ Automated backend unit and API tests MUST be implemented and maintained for ever
 
 ## Technology Stack & Architecture Constraints
 
-- **Frontend**: React, Vite, and Tailwind CSS.
+- **Frontend**: React, Vite, and Tailwind CSS using plain JavaScript (ES2022+) with `.jsx` and `.js` files (TypeScript MUST NOT be used).
 - **Backend**: Django REST Framework (DRF) with `django-filter` and PostgreSQL.
 - **Authentication**: Stateless JWT authentication protecting all non-auth API endpoints.
 - **Containerization & Persistence**: Docker Compose orchestrating frontend, backend, and PostgreSQL services with persistent named volumes for database storage.
@@ -65,4 +60,4 @@ Automated backend unit and API tests MUST be implemented and maintained for ever
 
 This constitution supersedes ad-hoc development practices for the Expense Tracker project. Amendments MUST document the rationale, increment the semantic version (`MAJOR` for backward-incompatible principle removals or redefinitions, `MINOR` for new principles or material expansions, `PATCH` for clarifications and non-semantic refinements), and update `Last Amended`. All specifications, implementation plans, and code reviews MUST verify compliance with the Core Principles and Technology Stack Constraints; any justified complexity or exception MUST be explicitly documented.
 
-**Version**: 1.0.0 | **Ratified**: 2026-12-12 | **Last Amended**: 2026-12-12
+**Version**: 1.1.0 | **Ratified**: 2026-12-12 | **Last Amended**: 2026-12-12

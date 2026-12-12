@@ -80,6 +80,36 @@ class UserCategory(models.Model):
         return self.name
 
 
+class UserPaymentWay(models.Model):
+    """User-defined custom Payment Way option with default flow type."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="payment_ways",
+    )
+    name = models.CharField(max_length=50)
+    default_entry_type = models.CharField(
+        max_length=16,
+        choices=EntryType.choices,
+        default=EntryType.EXPENSE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                "user",
+                name="uniq_user_payment_way_lower_name",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
 class Transaction(models.Model):
     """Single dated personal expense or inflow entry in INR (₹)."""
 
@@ -99,7 +129,7 @@ class Transaction(models.Model):
         on_delete=models.PROTECT,
         related_name="transactions",
     )
-    payment_way = models.CharField(max_length=32, choices=PaymentWay.choices)
+    payment_way = models.CharField(max_length=50)
     entry_type = models.CharField(
         max_length=16,
         choices=EntryType.choices,
@@ -119,11 +149,16 @@ class Transaction(models.Model):
         ]
 
     def save(self, *args, **kwargs):
-        self.entry_type = (
-            EntryType.INCOME
-            if self.payment_way in INFLOW_PAYMENT_WAYS
-            else EntryType.EXPENSE
-        )
+        if self.payment_way in INFLOW_PAYMENT_WAYS:
+            self.entry_type = EntryType.INCOME
+        elif self.user_id:
+            custom_pw = UserPaymentWay.objects.filter(
+                user_id=self.user_id, name=self.payment_way
+            ).first()
+            if custom_pw is not None:
+                self.entry_type = custom_pw.default_entry_type
+            elif self.entry_type not in (EntryType.EXPENSE, EntryType.INCOME):
+                self.entry_type = EntryType.EXPENSE
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:

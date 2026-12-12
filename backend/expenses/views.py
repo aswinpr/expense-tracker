@@ -15,11 +15,20 @@ from rest_framework_simplejwt.views import TokenRefreshView
 
 from .analytics import build_analytics_payload
 from .filters import TransactionFilter
-from .models import CREDIT_PAYMENT_WAYS, EntryType, Transaction, UserCategory
+from .models import (
+    CREDIT_PAYMENT_WAYS,
+    INFLOW_PAYMENT_WAYS,
+    EntryType,
+    PaymentWay,
+    Transaction,
+    UserCategory,
+    UserPaymentWay,
+)
 from .serializers import (
     RegisterSerializer,
     TransactionSerializer,
     UserCategorySerializer,
+    UserPaymentWaySerializer,
     UserSerializer,
 )
 
@@ -159,6 +168,36 @@ class CategoryViewSet(
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class PaymentWayView(APIView):
+    """Lists 11 built-in Payment Ways merged with user's custom options, and creates custom ones."""
+
+    def get(self, request):
+        defaults = [
+            {
+                "id": None,
+                "name": way,
+                "default_entry_type": (
+                    EntryType.INCOME if way in INFLOW_PAYMENT_WAYS else EntryType.EXPENSE
+                ),
+                "is_default": True,
+            }
+            for way in PaymentWay.values
+        ]
+        customs = UserPaymentWaySerializer(
+            UserPaymentWay.objects.filter(user=request.user).order_by("name"),
+            many=True,
+        ).data
+        return Response(defaults + list(customs), status=status.HTTP_200_OK)
+
+    def post(self, request):
+        serializer = UserPaymentWaySerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
 class TransactionViewSet(viewsets.ModelViewSet):
     """CRUD, multi-filter, summary aggregation, and CSV export viewset for user transactions."""
 
@@ -262,7 +301,7 @@ class TransactionViewSet(viewsets.ModelViewSet):
     def analytics(self, request):
         qs = self._get_filtered_queryset()
         return Response(
-            build_analytics_payload(qs, request.query_params),
+            build_analytics_payload(qs, request.query_params, user=request.user),
             status=status.HTTP_200_OK,
         )
 
