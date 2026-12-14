@@ -2,6 +2,7 @@ import csv
 from decimal import Decimal
 
 from django.contrib.auth import authenticate
+from django.db import transaction as db_transaction
 from django.db.models import Count, DecimalField, OuterRef, ProtectedError, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
 from django.http import HttpResponse
@@ -14,6 +15,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from .analytics import build_analytics_payload
+from .emi import generate_emi_schedule
 from .filters import TransactionFilter
 from .models import (
     CREDIT_ACCOUNT_CATEGORIES,
@@ -21,15 +23,23 @@ from .models import (
     DEFAULT_PAYMENT_WAYS,
     INFLOW_PAYMENT_WAYS,
     BillRepayment,
+    EMIInstallment,
+    EMIPlan,
+    EMIStatus,
     EntryType,
     PaymentAccount,
     Transaction,
     UserCategory,
     UserPaymentWay,
     ensure_default_accounts_for_user,
+    resolve_account_for_payment_way,
 )
 from .serializers import (
     BillRepaymentSerializer,
+    ConvertToEMISerializer,
+    CreateEMISerializer,
+    EMIPlanSerializer,
+    PayInstallmentSerializer,
     PaymentAccountSerializer,
     RegisterSerializer,
     TransactionSerializer,
@@ -249,7 +259,9 @@ def _annotated_accounts_queryset(user):
     )
     outflows_sq = (
         Transaction.objects.filter(
-            account_id=OuterRef("pk"), entry_type=EntryType.EXPENSE
+            account_id=OuterRef("pk"),
+            entry_type=EntryType.EXPENSE,
+            emi_plan__isnull=True,
         )
         .values("account_id")
         .annotate(total=Sum("amount"))
@@ -267,6 +279,25 @@ def _annotated_accounts_queryset(user):
         .annotate(total=Sum("amount"))
         .values("total")[:1]
     )
+    emi_principal_sq = (
+        EMIInstallment.objects.filter(
+            emi_plan__account_id=OuterRef("pk"),
+            emi_plan__status=EMIStatus.ACTIVE,
+            is_paid=False,
+        )
+        .values("emi_plan__account_id")
+        .annotate(total=Sum("principal_component"))
+        .values("total")[:1]
+    )
+    emi_principal_paid_sq = (
+        EMIInstallment.objects.filter(
+            paid_from_account_id=OuterRef("pk"),
+            is_paid=True,
+        )
+        .values("paid_from_account_id")
+        .annotate(total=Sum("principal_component"))
+        .values("total")[:1]
+    )
     return (
         PaymentAccount.objects.filter(user=user)
         .annotate(
@@ -277,6 +308,12 @@ def _annotated_accounts_queryset(user):
             ),
             agg_repayments_received=Coalesce(
                 Subquery(repay_recv_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_emi_principal=Coalesce(
+                Subquery(emi_principal_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_emi_principal_paid=Coalesce(
+                Subquery(emi_principal_paid_sq, output_field=DECIMAL_OUT), ZERO
             ),
         )
         .order_by("-is_default", "id")
@@ -385,9 +422,71 @@ class TransactionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return (
             Transaction.objects.filter(user=self.request.user)
-            .select_related("category")
+            .select_related("category", "emi_plan")
             .order_by("-transaction_date", "-created_at")
         )
+
+    @action(detail=True, methods=["post"], url_path="convert-to-emi")
+    def convert_to_emi(self, request, pk=None):
+        tx = self.get_object()
+        if hasattr(tx, "emi_plan"):
+            return Response(
+                {"detail": "This transaction has already been converted to EMI."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if tx.entry_type != EntryType.EXPENSE:
+            return Response(
+                {"detail": "Only expense transactions can be converted to EMI."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        ensure_default_accounts_for_user(request.user)
+        account = tx.account or resolve_account_for_payment_way(
+            request.user.id, tx.payment_way
+        )
+        if account is None or account.account_category not in CREDIT_ACCOUNT_CATEGORIES:
+            return Response(
+                {"detail": "Only Credit Card or Pay Later transactions can be converted to EMI."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = ConvertToEMISerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        start_date = data.get("start_date") or tx.transaction_date
+        monthly_emi, schedule = generate_emi_schedule(
+            principal_amount=tx.amount,
+            annual_interest_rate=data["interest_rate"],
+            tenure_months=data["tenure_months"],
+            start_date=start_date,
+            processing_fee=data["processing_fee"],
+            flat_monthly_emi=data.get("flat_monthly_emi"),
+        )
+
+        with db_transaction.atomic():
+            if tx.account_id != account.id:
+                tx.account = account
+                tx.save(update_fields=["account"])
+            plan = EMIPlan.objects.create(
+                user=request.user,
+                account=account,
+                source_transaction=tx,
+                title=data.get("title") or tx.notes or tx.category.name,
+                notes=data.get("notes") or tx.notes,
+                principal_amount=tx.amount,
+                interest_rate=data["interest_rate"],
+                processing_fee=data["processing_fee"],
+                tenure_months=data["tenure_months"],
+                monthly_emi=monthly_emi,
+                start_date=start_date,
+                status=EMIStatus.ACTIVE,
+            )
+            EMIInstallment.objects.bulk_create(
+                [EMIInstallment(emi_plan=plan, **row) for row in schedule]
+            )
+
+        plan = EMIPlan.objects.prefetch_related("installments").get(pk=plan.pk)
+        return Response(EMIPlanSerializer(plan).data, status=status.HTTP_201_CREATED)
 
     def _get_filtered_queryset(self):
         filterset = self.filterset_class(
@@ -506,3 +605,149 @@ class TransactionViewSet(viewsets.ModelViewSet):
                 ]
             )
         return response
+
+
+class EMIListCreateView(APIView):
+    """Lists user EMI plans with schedules, and creates a new Credit/Pay-Later purchase + EMI plan."""
+
+    def get(self, request):
+        plans = (
+            EMIPlan.objects.filter(user=request.user)
+            .select_related("account")
+            .prefetch_related("installments", "installments__paid_from_account")
+            .order_by("-created_at")
+        )
+        return Response(EMIPlanSerializer(plans, many=True).data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        ensure_default_accounts_for_user(request.user)
+        serializer = CreateEMISerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        account = data["account"]
+        principal = data["principal_amount"]
+        monthly_emi, schedule = generate_emi_schedule(
+            principal_amount=principal,
+            annual_interest_rate=data["interest_rate"],
+            tenure_months=data["tenure_months"],
+            start_date=data["start_date"],
+            processing_fee=data["processing_fee"],
+            flat_monthly_emi=data.get("flat_monthly_emi"),
+        )
+
+        with db_transaction.atomic():
+            tx = Transaction.objects.create(
+                user=request.user,
+                amount=principal,
+                transaction_date=data["transaction_date"],
+                category=data["category"],
+                payment_way=account.name,
+                account=account,
+                entry_type=EntryType.EXPENSE,
+                notes=data.get("notes") or data.get("title") or "",
+            )
+            plan = EMIPlan.objects.create(
+                user=request.user,
+                account=account,
+                source_transaction=tx,
+                title=data.get("title") or tx.notes or data["category"].name,
+                notes=data.get("notes") or "",
+                principal_amount=principal,
+                interest_rate=data["interest_rate"],
+                processing_fee=data["processing_fee"],
+                tenure_months=data["tenure_months"],
+                monthly_emi=monthly_emi,
+                start_date=data["start_date"],
+                status=EMIStatus.ACTIVE,
+            )
+            EMIInstallment.objects.bulk_create(
+                [EMIInstallment(emi_plan=plan, **row) for row in schedule]
+            )
+
+        plan = EMIPlan.objects.prefetch_related("installments").get(pk=plan.pk)
+        return Response(EMIPlanSerializer(plan).data, status=status.HTTP_201_CREATED)
+
+
+class EMIPayInstallmentView(APIView):
+    """Marks an upcoming EMI installment as paid, restoring credit limit and deducting bank balance."""
+
+    def post(self, request, pk):
+        try:
+            plan = EMIPlan.objects.prefetch_related("installments").get(
+                pk=pk, user=request.user
+            )
+        except EMIPlan.DoesNotExist:
+            return Response(
+                {"detail": "EMI plan not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        serializer = PayInstallmentSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        installment_id = data.get("installment_id")
+        if installment_id is not None:
+            installment = plan.installments.filter(pk=installment_id).first()
+            if installment is None:
+                return Response(
+                    {"detail": "Installment not found for this EMI plan."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            if installment.is_paid:
+                return Response(
+                    {"detail": "This installment is already paid."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        else:
+            installment = (
+                plan.installments.filter(is_paid=False)
+                .order_by("installment_number")
+                .first()
+            )
+            if installment is None:
+                return Response(
+                    {"detail": "All installments for this EMI plan are already paid."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        paid_from = data.get("paid_from_account")
+        paid_date = data["paid_date"]
+
+        with db_transaction.atomic():
+            interest_and_fee = installment.interest_component + installment.fee_component
+            payment_tx = None
+            if paid_from is not None and interest_and_fee > ZERO:
+                cat = (
+                    plan.source_transaction.category
+                    if plan.source_transaction is not None
+                    else UserCategory.objects.filter(is_default=True).first()
+                )
+                if cat is not None:
+                    payment_tx = Transaction.objects.create(
+                        user=request.user,
+                        amount=interest_and_fee,
+                        transaction_date=paid_date,
+                        category=cat,
+                        payment_way=paid_from.name,
+                        account=paid_from,
+                        entry_type=EntryType.EXPENSE,
+                        notes=f"EMI Interest/Fee ({installment.installment_number}/{plan.tenure_months}): {plan.title}",
+                    )
+
+            installment.is_paid = True
+            installment.paid_date = paid_date
+            installment.paid_from_account = paid_from
+            installment.payment_transaction = payment_tx
+            installment.save()
+
+            if not plan.installments.filter(is_paid=False).exists():
+                plan.status = EMIStatus.COMPLETED
+                plan.save(update_fields=["status"])
+
+        plan = EMIPlan.objects.prefetch_related(
+            "installments", "installments__paid_from_account"
+        ).get(pk=plan.pk)
+        return Response(EMIPlanSerializer(plan).data, status=status.HTTP_200_OK)

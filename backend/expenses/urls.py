@@ -4,6 +4,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     BillRepaymentCreateView,
     CategoryViewSet,
+    EMIListCreateView,
+    EMIPayInstallmentView,
     HealthView,
     LoginView,
     MeView,
@@ -29,5 +31,7 @@ urlpatterns = [
     path("accounts/", PaymentAccountListCreateView.as_view(), name="account-list"),
     path("accounts/<int:pk>/", PaymentAccountDetailView.as_view(), name="account-detail"),
     path("accounts/<int:pk>/repay/", BillRepaymentCreateView.as_view(), name="account-repay"),
+    path("emis/", EMIListCreateView.as_view(), name="emi-list"),
+    path("emis/<int:pk>/pay-installment/", EMIPayInstallmentView.as_view(), name="emi-pay-installment"),
     path("", include(router.urls)),
 ]

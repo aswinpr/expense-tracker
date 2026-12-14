@@ -225,6 +225,120 @@ def resolve_account_for_payment_way(user_id: int, payment_way: str):
     ).first()
 
 
+class EMIStatus(models.TextChoices):
+    ACTIVE = "active", "Active"
+    COMPLETED = "completed", "Completed"
+    CANCELLED = "cancelled", "Cancelled"
+
+
+class EMIPlan(models.Model):
+    """Monthly EMI installment plan linked to a Credit Card or Pay-Later account."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="emi_plans",
+    )
+    account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.CASCADE,
+        related_name="emi_plans",
+    )
+    source_transaction = models.OneToOneField(
+        "Transaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="emi_plan",
+    )
+    title = models.CharField(max_length=120, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    principal_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    interest_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    processing_fee = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    tenure_months = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    monthly_emi = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    start_date = models.DateField()
+    status = models.CharField(
+        max_length=16,
+        choices=EMIStatus.choices,
+        default=EMIStatus.ACTIVE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.title or self.account.name} | ₹{self.principal_amount} ({self.tenure_months}m)"
+
+
+class EMIInstallment(models.Model):
+    """Single monthly installment row belonging to an EMIPlan."""
+
+    emi_plan = models.ForeignKey(
+        EMIPlan,
+        on_delete=models.CASCADE,
+        related_name="installments",
+    )
+    installment_number = models.PositiveIntegerField()
+    due_date = models.DateField()
+    principal_component = models.DecimalField(max_digits=12, decimal_places=2)
+    interest_component = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    fee_component = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    is_paid = models.BooleanField(default=False)
+    paid_date = models.DateField(null=True, blank=True)
+    paid_from_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="emi_payments_made",
+    )
+    payment_transaction = models.ForeignKey(
+        "Transaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="emi_installment_payments",
+    )
+
+    class Meta:
+        ordering = ["installment_number"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["emi_plan", "installment_number"],
+                name="uniq_emi_plan_installment_number",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"EMI #{self.installment_number} ({self.due_date}) | ₹{self.total_amount}"
+
+
 class UserPaymentWay(models.Model):
     """User-defined custom Payment Way option with default flow type."""
 
@@ -371,6 +485,120 @@ def resolve_account_for_payment_way(user_id: int, payment_way: str):
     return PaymentAccount.objects.filter(
         user_id=user_id, name__iexact=target_name
     ).first()
+
+
+class EMIStatus(models.TextChoices):
+    ACTIVE = "active", "Active"
+    COMPLETED = "completed", "Completed"
+    CANCELLED = "cancelled", "Cancelled"
+
+
+class EMIPlan(models.Model):
+    """Monthly EMI installment plan linked to a Credit Card or Pay-Later account."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="emi_plans",
+    )
+    account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.CASCADE,
+        related_name="emi_plans",
+    )
+    source_transaction = models.OneToOneField(
+        "Transaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="emi_plan",
+    )
+    title = models.CharField(max_length=120, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    principal_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    interest_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    processing_fee = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    tenure_months = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    monthly_emi = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    start_date = models.DateField()
+    status = models.CharField(
+        max_length=16,
+        choices=EMIStatus.choices,
+        default=EMIStatus.ACTIVE,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.title or self.account.name} | ₹{self.principal_amount} ({self.tenure_months}m)"
+
+
+class EMIInstallment(models.Model):
+    """Single monthly installment row belonging to an EMIPlan."""
+
+    emi_plan = models.ForeignKey(
+        EMIPlan,
+        on_delete=models.CASCADE,
+        related_name="installments",
+    )
+    installment_number = models.PositiveIntegerField()
+    due_date = models.DateField()
+    principal_component = models.DecimalField(max_digits=12, decimal_places=2)
+    interest_component = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    fee_component = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    is_paid = models.BooleanField(default=False)
+    paid_date = models.DateField(null=True, blank=True)
+    paid_from_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="emi_payments_made",
+    )
+    payment_transaction = models.ForeignKey(
+        "Transaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="emi_installment_payments",
+    )
+
+    class Meta:
+        ordering = ["installment_number"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["emi_plan", "installment_number"],
+                name="uniq_emi_plan_installment_number",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"EMI #{self.installment_number} ({self.due_date}) | ₹{self.total_amount}"
 
 
 class Transaction(models.Model):

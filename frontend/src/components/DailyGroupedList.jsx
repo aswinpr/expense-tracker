@@ -1,6 +1,7 @@
 import { formatINR } from "../utils/currency";
 const CREDIT_WAYS = new Set(["ICICI Credit Card", "Amazon Pay Later", "Flipkart Pay Later"]);
-export default function DailyGroupedList({ transactions, dailyTotals, onEdit, onDelete, onClearFilters, hasActiveFilters, }) {
+export default function DailyGroupedList({ transactions, dailyTotals, creditAccountNames, onEdit, onDelete, onConvertToEmi, onClearFilters, hasActiveFilters, }) {
+    const creditSet = creditAccountNames && creditAccountNames.size > 0 ? creditAccountNames : CREDIT_WAYS;
     if (transactions.length === 0) {
         return (<div className="rounded-xl bg-white border border-slate-200 p-10 text-center shadow-sm">
         <p className="text-sm font-medium text-slate-700">
@@ -48,7 +49,7 @@ export default function DailyGroupedList({ transactions, dailyTotals, onEdit, on
             <ul className="divide-y divide-slate-100">
               {items.map((tx) => {
                     const isIncome = tx.entry_type === "income";
-                    const isCredit = CREDIT_WAYS.has(tx.payment_way);
+                    const isCredit = creditSet.has(tx.payment_way);
                     return (<li key={tx.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 hover:bg-slate-50/70">
                     <div className="space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -64,6 +65,9 @@ export default function DailyGroupedList({ transactions, dailyTotals, onEdit, on
                         {isCredit && (<span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
                             Credit
                           </span>)}
+                        {tx.emi_plan_id && (<span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
+                            EMI
+                          </span>)}
                       </div>
                       {tx.notes && (<p className="text-xs text-slate-500">{tx.notes}</p>)}
                     </div>
@@ -74,6 +78,9 @@ export default function DailyGroupedList({ transactions, dailyTotals, onEdit, on
                         {formatINR(tx.amount)}
                       </span>
                       <div className="flex items-center gap-2 text-xs">
+                        {isCredit && !isIncome && !tx.emi_plan_id && onConvertToEmi && (<button type="button" onClick={() => onConvertToEmi(tx)} className="font-medium text-amber-700 hover:underline">
+                            Convert to EMI
+                          </button>)}
                         <button type="button" onClick={() => onEdit(tx)} className="font-medium text-indigo-600 hover:underline">
                           Edit
                         </button>

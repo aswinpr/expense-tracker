@@ -5,12 +5,17 @@ from django.contrib.auth.password_validation import validate_password
 from django.db.models import Q
 from rest_framework import serializers
 
+from datetime import date
+
 from .models import (
     CREDIT_ACCOUNT_CATEGORIES,
     DEFAULT_PAYMENT_WAYS,
     INFLOW_PAYMENT_WAYS,
     AccountCategory,
     BillRepayment,
+    EMIInstallment,
+    EMIPlan,
+    EMIStatus,
     EntryType,
     PaymentAccount,
     Transaction,
@@ -150,6 +155,7 @@ class TransactionSerializer(serializers.ModelSerializer):
     entry_type = serializers.ChoiceField(
         choices=EntryType.choices, required=False
     )
+    emi_plan_id = serializers.SerializerMethodField()
 
     class Meta:
         model = Transaction
@@ -162,11 +168,18 @@ class TransactionSerializer(serializers.ModelSerializer):
             "payment_way",
             "account",
             "entry_type",
+            "emi_plan_id",
             "notes",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "account", "created_at", "updated_at")
+        read_only_fields = ("id", "account", "emi_plan_id", "created_at", "updated_at")
+
+    def get_emi_plan_id(self, obj):
+        try:
+            return obj.emi_plan.id
+        except EMIPlan.DoesNotExist:
+            return None
 
     def validate_payment_way(self, value: str) -> str:
         trimmed = value.strip()
@@ -353,15 +366,18 @@ class PaymentAccountSerializer(serializers.ModelSerializer):
             + self._agg(obj, "agg_inflows")
             - self._agg(obj, "agg_outflows")
             - self._agg(obj, "agg_repayments_paid")
+            - self._agg(obj, "agg_emi_principal_paid")
         )
         return _fmt_dec(balance)
 
     def _calc_used(self, obj) -> Decimal:
-        return (
+        unbilled_regular = (
             self._agg(obj, "agg_outflows")
             - self._agg(obj, "agg_inflows")
             - self._agg(obj, "agg_repayments_received")
         )
+        remaining_emi = self._agg(obj, "agg_emi_principal")
+        return unbilled_regular + remaining_emi
 
     def get_used_amount(self, obj) -> str | None:
         if obj.account_category not in CREDIT_ACCOUNT_CATEGORIES:
@@ -427,5 +443,181 @@ class BillRepaymentSerializer(serializers.ModelSerializer):
         if account.account_category in CREDIT_ACCOUNT_CATEGORIES:
             raise serializers.ValidationError(
                 "Source account must be a Bank, Wallet, or Gift Card account."
+            )
+        return account
+
+
+class EMIInstallmentSerializer(serializers.ModelSerializer):
+    """Serializes a single monthly EMI installment."""
+
+    paid_from_account_name = serializers.CharField(
+        source="paid_from_account.name", read_only=True, default=None
+    )
+
+    class Meta:
+        model = EMIInstallment
+        fields = (
+            "id",
+            "installment_number",
+            "due_date",
+            "principal_component",
+            "interest_component",
+            "fee_component",
+            "total_amount",
+            "is_paid",
+            "paid_date",
+            "paid_from_account",
+            "paid_from_account_name",
+            "payment_transaction",
+        )
+
+
+class EMIPlanSerializer(serializers.ModelSerializer):
+    """Serializes an EMI plan with its full installment schedule and live progress."""
+
+    account_name = serializers.CharField(source="account.name", read_only=True)
+    installments = EMIInstallmentSerializer(many=True, read_only=True)
+    paid_count = serializers.SerializerMethodField()
+    remaining_principal = serializers.SerializerMethodField()
+    next_due_date = serializers.SerializerMethodField()
+
+    class Meta:
+        model = EMIPlan
+        fields = (
+            "id",
+            "account",
+            "account_name",
+            "source_transaction",
+            "title",
+            "notes",
+            "principal_amount",
+            "interest_rate",
+            "processing_fee",
+            "tenure_months",
+            "monthly_emi",
+            "start_date",
+            "status",
+            "paid_count",
+            "remaining_principal",
+            "next_due_date",
+            "installments",
+            "created_at",
+        )
+
+    def get_paid_count(self, obj) -> int:
+        return sum(1 for inst in obj.installments.all() if inst.is_paid)
+
+    def get_remaining_principal(self, obj) -> str:
+        if obj.status != EMIStatus.ACTIVE:
+            return "0.00"
+        rem = sum(
+            (inst.principal_component for inst in obj.installments.all() if not inst.is_paid),
+            Decimal("0.00"),
+        )
+        return _fmt_dec(rem)
+
+    def get_next_due_date(self, obj) -> str | None:
+        for inst in obj.installments.all():
+            if not inst.is_paid:
+                return inst.due_date.isoformat()
+        return None
+
+
+class ConvertToEMISerializer(serializers.Serializer):
+    """Validates parameters for converting an existing credit/pay-later transaction to EMI."""
+
+    tenure_months = serializers.IntegerField(min_value=1, max_value=120)
+    interest_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
+    processing_fee = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
+    flat_monthly_emi = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    start_date = serializers.DateField(required=False)
+    title = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class CreateEMISerializer(ConvertToEMISerializer):
+    """Validates direct creation of a new Credit Card / Pay-Later purchase + EMI plan."""
+
+    account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.all(), required=False
+    )
+    payment_way = serializers.CharField(max_length=50, required=False)
+    category = serializers.PrimaryKeyRelatedField(queryset=UserCategory.objects.all())
+    principal_amount = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01")
+    )
+    transaction_date = serializers.DateField(required=False, default=date.today)
+
+    def validate(self, attrs):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+
+        cat = attrs["category"]
+        if not cat.is_default and cat.user_id != getattr(user, "id", None):
+            raise serializers.ValidationError(
+                {"category": "Selected category is not available for your account."}
+            )
+
+        account = attrs.get("account")
+        if account is None and attrs.get("payment_way"):
+            account = resolve_account_for_payment_way(
+                getattr(user, "id", None), attrs["payment_way"]
+            )
+        if account is None or account.user_id != getattr(user, "id", None):
+            raise serializers.ValidationError(
+                {"account": "A valid Credit Card or Pay Later account is required."}
+            )
+        if account.account_category not in CREDIT_ACCOUNT_CATEGORIES:
+            raise serializers.ValidationError(
+                {"account": "EMI plans can only be created for Credit Card or Pay Later accounts."}
+            )
+        attrs["account"] = account
+        if "start_date" not in attrs:
+            attrs["start_date"] = attrs["transaction_date"]
+        return attrs
+
+
+class PayInstallmentSerializer(serializers.Serializer):
+    """Validates marking an EMI installment as paid."""
+
+    installment_id = serializers.IntegerField(required=False, allow_null=True)
+    paid_from_account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    paid_date = serializers.DateField(required=False, default=date.today)
+
+    def validate_paid_from_account(self, account):
+        if account is None:
+            return None
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if account.user_id != getattr(user, "id", None):
+            raise serializers.ValidationError(
+                "Selected paying account is not available for your account."
+            )
+        if account.account_category in CREDIT_ACCOUNT_CATEGORIES:
+            raise serializers.ValidationError(
+                "Paying account must be a Bank, Wallet, or Gift Card account."
             )
         return account

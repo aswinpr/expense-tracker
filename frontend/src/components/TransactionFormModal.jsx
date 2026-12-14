@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { createPaymentWay, createTransaction, PAYMENT_WAYS, updateTransaction, } from "../api/expenses";
+import { createEmi, createPaymentWay, createTransaction, PAYMENT_WAYS, updateTransaction, } from "../api/expenses";
 import { getTodayISO, isValidPositiveDecimal } from "../utils/currency";
 import CustomCategoryModal from "./CustomCategoryModal";
 
 const ADD_CUSTOM_PAYMENT_WAY = "__ADD_CUSTOM__";
 
-export default function TransactionFormModal({ isOpen, onClose, categories, paymentWays = [], onCategoryCreated, onPaymentWayCreated, onSaved, editingTransaction, }) {
+export default function TransactionFormModal({ isOpen, onClose, categories, paymentWays = [], creditAccountNames, onCategoryCreated, onPaymentWayCreated, onSaved, editingTransaction, }) {
     const [amount, setAmount] = useState("");
     const [transactionDate, setTransactionDate] = useState(getTodayISO());
     const [categoryId, setCategoryId] = useState("");
@@ -19,6 +19,10 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
     const [customPwType, setCustomPwType] = useState("expense");
     const [customPwSaving, setCustomPwSaving] = useState(false);
     const [customPwError, setCustomPwError] = useState(null);
+    const [convertToEmi, setConvertToEmi] = useState(false);
+    const [emiTenure, setEmiTenure] = useState(6);
+    const [emiRate, setEmiRate] = useState("0");
+    const [emiFee, setEmiFee] = useState("0");
 
     const basePaymentWayOptions = paymentWays.length > 0
         ? paymentWays
@@ -49,6 +53,10 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
         setCustomPwName("");
         setCustomPwType("expense");
         setCustomPwError(null);
+        setConvertToEmi(false);
+        setEmiTenure(6);
+        setEmiRate("0");
+        setEmiFee("0");
         setError(null);
     }, [isOpen, editingTransaction, categories]);
 
@@ -117,6 +125,20 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
             };
             if (editingTransaction) {
                 await updateTransaction(editingTransaction.id, payload);
+            }
+            else if (convertToEmi && creditAccountNames?.has(paymentWay)) {
+                await createEmi({
+                    payment_way: paymentWay,
+                    category: Number(categoryId),
+                    principal_amount: amount.trim(),
+                    transaction_date: transactionDate,
+                    tenure_months: Math.max(1, Number(emiTenure) || 6),
+                    interest_rate: (Number(emiRate) || 0).toFixed(2),
+                    processing_fee: (Number(emiFee) || 0).toFixed(2),
+                    start_date: transactionDate,
+                    title: notes.trim(),
+                    notes: notes.trim(),
+                });
             }
             else {
                 await createTransaction(payload);
@@ -232,6 +254,33 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
               </label>
               <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Add details (optional)..." className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"/>
             </div>
+
+            {!editingTransaction && creditAccountNames?.has(paymentWay) && (<div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
+                <label className="flex items-center gap-2 text-xs font-semibold text-indigo-900 cursor-pointer">
+                  <input type="checkbox" checked={convertToEmi} onChange={(e) => setConvertToEmi(e.target.checked)} className="rounded border-slate-300 text-indigo-600"/>
+                  Convert this purchase to monthly EMI
+                </label>
+                {convertToEmi && (<div className="grid grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        Tenure (m)
+                      </label>
+                      <input type="number" min="1" max="120" value={emiTenure} onChange={(e) => setEmiTenure(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"/>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        Rate % p.a.
+                      </label>
+                      <input type="number" step="0.01" min="0" value={emiRate} onChange={(e) => setEmiRate(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"/>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        Fee (₹)
+                      </label>
+                      <input type="number" step="0.01" min="0" value={emiFee} onChange={(e) => setEmiFee(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"/>
+                    </div>
+                  </div>)}
+              </div>)}
 
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">

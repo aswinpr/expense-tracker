@@ -56,6 +56,22 @@ export async function repayAccount(id, payload) {
     const res = await apiClient.post(`/accounts/${id}/repay/`, payload);
     return res.data;
 }
+export async function fetchEmis() {
+    const res = await apiClient.get("/emis/");
+    return res.data;
+}
+export async function createEmi(payload) {
+    const res = await apiClient.post("/emis/", payload);
+    return res.data;
+}
+export async function convertTransactionToEmi(txId, payload) {
+    const res = await apiClient.post(`/transactions/${txId}/convert-to-emi/`, payload);
+    return res.data;
+}
+export async function payEmiInstallment(emiId, payload) {
+    const res = await apiClient.post(`/emis/${emiId}/pay-installment/`, payload);
+    return res.data;
+}
 export async function fetchTransactions(filters = {}) {
     const res = await apiClient.get("/transactions/", {
         params: buildQueryParams(filters),

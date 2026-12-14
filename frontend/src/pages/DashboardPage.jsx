@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { deleteTransaction, downloadTransactionsCsv, fetchAccounts, fetchCategories, fetchPaymentWays, fetchSummary, fetchTransactions, PAYMENT_WAYS, } from "../api/expenses";
+import { deleteTransaction, downloadTransactionsCsv, fetchAccounts, fetchCategories, fetchEmis, fetchPaymentWays, fetchSummary, fetchTransactions, PAYMENT_WAYS, } from "../api/expenses";
 import AccountBalanceModal from "../components/AccountBalanceModal";
 import AccountsOverview from "../components/AccountsOverview";
+import ActiveEmis from "../components/ActiveEmis";
 import AddAccountModal from "../components/AddAccountModal";
 import BillRepaymentModal from "../components/BillRepaymentModal";
+import ConvertToEmiModal from "../components/ConvertToEmiModal";
+import PayEmiModal from "../components/PayEmiModal";
 import DailyGroupedList from "../components/DailyGroupedList";
 import FilterBar from "../components/FilterBar";
 import SummaryCards from "../components/SummaryCards";
@@ -30,6 +33,11 @@ export default function DashboardPage() {
     const [isRepayOpen, setIsRepayOpen] = useState(false);
     const [repayTargetAccount, setRepayTargetAccount] = useState(null);
     const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
+    const [emis, setEmis] = useState([]);
+    const [convertingTx, setConvertingTx] = useState(null);
+    const [payingEmiPlan, setPayingEmiPlan] = useState(null);
+    const [payingInstallment, setPayingInstallment] = useState(null);
+    const creditAccountNames = useMemo(() => new Set((accountsData?.accounts || []).filter((a) => a.is_credit).map((a) => a.name)), [accountsData]);
     const hasActiveFilters = useMemo(() => Object.values(filters).some((v) => Boolean(v)), [filters]);
     const availableYears = useMemo(() => {
         const currentYear = new Date().getFullYear();
@@ -64,6 +72,15 @@ export default function DashboardPage() {
             // Keep existing accounts state if transient error occurs
         }
     }, []);
+    const loadEmis = useCallback(async () => {
+        try {
+            const data = await fetchEmis();
+            setEmis(data);
+        }
+        catch {
+            // Keep existing EMIs state if transient error occurs
+        }
+    }, []);
     const loadLedger = useCallback(async () => {
         setError(null);
         if (filters.start_date &&
@@ -92,7 +109,8 @@ export default function DashboardPage() {
         loadCategories();
         loadPaymentWays();
         loadAccounts();
-    }, [loadCategories, loadPaymentWays, loadAccounts]);
+        loadEmis();
+    }, [loadCategories, loadPaymentWays, loadAccounts, loadEmis]);
     useEffect(() => {
         loadLedger();
     }, [loadLedger]);
@@ -162,6 +180,11 @@ export default function DashboardPage() {
                 setIsRepayOpen(true);
             }} onAddAccount={() => setIsAddAccountOpen(true)}/>
 
+            <ActiveEmis emis={emis} onPayInstallment={(plan, inst) => {
+                setPayingEmiPlan(plan);
+                setPayingInstallment(inst);
+            }}/>
+
             <SummaryCards summary={summary}/>
 
             <FilterBar filters={filters} categories={categories} paymentWays={filterPaymentWays} availableYears={availableYears} onChange={setFilters} onClear={() => setFilters({})}/>
@@ -172,19 +195,20 @@ export default function DashboardPage() {
 
             {loading ? (<div className="rounded-xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-500">
                 Loading transactions...
-              </div>) : (<DailyGroupedList transactions={transactions} dailyTotals={summary?.daily_totals || []} onEdit={(tx) => {
+              </div>) : (<DailyGroupedList transactions={transactions} dailyTotals={summary?.daily_totals || []} creditAccountNames={creditAccountNames} onEdit={(tx) => {
                     setEditingTx(tx);
                     setIsFormOpen(true);
-                }} onDelete={handleDelete} onClearFilters={() => setFilters({})} hasActiveFilters={hasActiveFilters}/>)}
+                }} onDelete={handleDelete} onConvertToEmi={(tx) => setConvertingTx(tx)} onClearFilters={() => setFilters({})} hasActiveFilters={hasActiveFilters}/>)}
           </>)}
       </main>
 
-      <TransactionFormModal isOpen={isFormOpen} onClose={() => setIsFormOpen(false)} categories={categories} paymentWays={selectablePaymentWays} onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])} onPaymentWayCreated={(pw) => {
+      <TransactionFormModal isOpen={isFormOpen} onClose={() => setIsFormOpen(false)} categories={categories} paymentWays={selectablePaymentWays} creditAccountNames={creditAccountNames} onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])} onPaymentWayCreated={(pw) => {
             setSelectablePaymentWays((prev) => [...prev, pw]);
             setFilterPaymentWays((prev) => (prev.includes(pw.name) ? prev : [...prev, pw.name]));
         }} onSaved={() => {
             loadLedger();
             loadAccounts();
+            loadEmis();
         }} editingTransaction={editingTx}/>
 
       <AccountBalanceModal account={editingAccount} onClose={() => setEditingAccount(null)} onSaved={loadAccounts}/>
@@ -194,6 +218,21 @@ export default function DashboardPage() {
       <AddAccountModal isOpen={isAddAccountOpen} onClose={() => setIsAddAccountOpen(false)} onCreated={() => {
             loadAccounts();
             loadPaymentWays();
+        }}/>
+
+      <ConvertToEmiModal transaction={convertingTx} onClose={() => setConvertingTx(null)} onConverted={() => {
+            loadEmis();
+            loadAccounts();
+            loadLedger();
+        }}/>
+
+      <PayEmiModal emiPlan={payingEmiPlan} installment={payingInstallment} accounts={accountsData?.accounts || []} onClose={() => {
+            setPayingEmiPlan(null);
+            setPayingInstallment(null);
+        }} onPaid={() => {
+            loadEmis();
+            loadAccounts();
+            loadLedger();
         }}/>
     </div>);
 }
