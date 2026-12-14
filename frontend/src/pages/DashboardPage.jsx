@@ -8,11 +8,34 @@ import BillRepaymentModal from "../components/BillRepaymentModal";
 import ConvertToEmiModal from "../components/ConvertToEmiModal";
 import PayEmiModal from "../components/PayEmiModal";
 import DailyGroupedList from "../components/DailyGroupedList";
-import FilterBar from "../components/FilterBar";
+import MultiFilterBar from "../components/MultiFilterBar";
+import QuickEntryBar from "../components/QuickEntryBar";
 import SummaryCards from "../components/SummaryCards";
 import TransactionFormModal from "../components/TransactionFormModal";
 import AnalyticsView from "../components/analytics/AnalyticsView";
 import { useAuth } from "../context/AuthContext";
+
+const FILTER_URL_KEYS = [
+    "payment_ways",
+    "categories",
+    "entry_type",
+    "start_date",
+    "end_date",
+    "min_amount",
+    "max_amount",
+    "search",
+];
+
+function readFiltersFromUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const next = {};
+    FILTER_URL_KEYS.forEach((key) => {
+        const val = params.get(key);
+        if (val)
+            next[key] = val;
+    });
+    return next;
+}
 export default function DashboardPage() {
     const { user, logout } = useAuth();
     const [activeTab, setActiveTab] = useState("ledger");
@@ -22,8 +45,9 @@ export default function DashboardPage() {
     );
     const [filterPaymentWays, setFilterPaymentWays] = useState(PAYMENT_WAYS);
     const [transactions, setTransactions] = useState([]);
+    const [filteredTotals, setFilteredTotals] = useState(null);
     const [summary, setSummary] = useState(null);
-    const [filters, setFilters] = useState({});
+    const [filters, setFilters] = useState(readFiltersFromUrl);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [isFormOpen, setIsFormOpen] = useState(false);
@@ -89,6 +113,12 @@ export default function DashboardPage() {
             setError("Start date cannot be after End date.");
             return;
         }
+        if (filters.min_amount &&
+            filters.max_amount &&
+            Number(filters.min_amount) > Number(filters.max_amount)) {
+            setError("Min amount cannot be greater than Max amount.");
+            return;
+        }
         setLoading(true);
         try {
             const [txData, summaryData] = await Promise.all([
@@ -96,6 +126,7 @@ export default function DashboardPage() {
                 fetchSummary(filters),
             ]);
             setTransactions(txData.results);
+            setFilteredTotals(txData.filtered_totals || null);
             setSummary(summaryData);
         }
         catch {
@@ -111,6 +142,16 @@ export default function DashboardPage() {
         loadAccounts();
         loadEmis();
     }, [loadCategories, loadPaymentWays, loadAccounts, loadEmis]);
+    useEffect(() => {
+        const params = new URLSearchParams();
+        FILTER_URL_KEYS.forEach((key) => {
+            if (filters[key])
+                params.set(key, filters[key]);
+        });
+        const qs = params.toString();
+        const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+        window.history.replaceState(null, "", nextUrl);
+    }, [filters]);
     useEffect(() => {
         loadLedger();
     }, [loadLedger]);
@@ -175,6 +216,12 @@ export default function DashboardPage() {
         </div>
 
         {activeTab === "analytics" ? (<AnalyticsView categories={categories} paymentWays={filterPaymentWays} availableYears={availableYears}/>) : (<>
+            <QuickEntryBar categories={categories} accounts={accountsData?.accounts || []} paymentWays={selectablePaymentWays} onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])} onSaved={() => {
+                loadLedger();
+                loadAccounts();
+                loadEmis();
+            }}/>
+
             <AccountsOverview accountsData={accountsData} onEditBalanceOrLimit={(acc) => setEditingAccount(acc)} onPayBill={(acc) => {
                 setRepayTargetAccount(acc);
                 setIsRepayOpen(true);
@@ -187,7 +234,7 @@ export default function DashboardPage() {
 
             <SummaryCards summary={summary}/>
 
-            <FilterBar filters={filters} categories={categories} paymentWays={filterPaymentWays} availableYears={availableYears} onChange={setFilters} onClear={() => setFilters({})}/>
+            <MultiFilterBar filters={filters} categories={categories} paymentWays={filterPaymentWays} filteredTotals={filteredTotals} onChange={setFilters} onClear={() => setFilters({})}/>
 
             {error && (<div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
                 {error}

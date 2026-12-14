@@ -426,6 +426,35 @@ class TransactionViewSet(viewsets.ModelViewSet):
             .order_by("-transaction_date", "-created_at")
         )
 
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        overall = queryset.aggregate(**_summary_annotations())
+        inflows = overall["inflows"] or ZERO
+        outflows = overall["outflows"] or ZERO
+        filtered_totals = {
+            "count": overall["count"] or 0,
+            "total_inflows": _fmt_dec(inflows),
+            "total_outflows": _fmt_dec(outflows),
+            "net_balance": _fmt_dec(inflows - outflows),
+        }
+
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            response = self.get_paginated_response(serializer.data)
+            response.data["filtered_totals"] = filtered_totals
+            return response
+
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(
+            {
+                "count": len(serializer.data),
+                "filtered_totals": filtered_totals,
+                "results": serializer.data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
     @action(detail=True, methods=["post"], url_path="convert-to-emi")
     def convert_to_emi(self, request, pk=None):
         tx = self.get_object()
