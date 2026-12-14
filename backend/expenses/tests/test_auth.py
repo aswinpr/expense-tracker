@@ -82,6 +82,13 @@ class AuthTests(APITestCase):
         response = self.client.get(self.me_url)
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    def test_health_endpoint_is_public_and_reports_db_ok(self):
+        self.client.credentials()
+        res = self.client.get(reverse("health"))
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data["status"], "ok")
+        self.assertEqual(res.data["database"], "ok")
+
     def test_invalid_login_rejected(self):
         User.objects.create_user(
             username="aswin", email="aswin@example.com", password="StrongPassword123!"

@@ -2,6 +2,7 @@ import csv
 from decimal import Decimal
 
 from django.contrib.auth import authenticate
+from django.db import connection
 from django.db import transaction as db_transaction
 from django.db.models import Count, DecimalField, OuterRef, ProtectedError, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
@@ -84,7 +85,14 @@ class HealthView(APIView):
     authentication_classes = []
 
     def get(self, request):
-        return Response({"status": "ok"}, status=status.HTTP_200_OK)
+        try:
+            connection.ensure_connection()
+        except Exception:
+            return Response(
+                {"status": "error", "database": "unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        return Response({"status": "ok", "database": "ok"}, status=status.HTTP_200_OK)
 
 
 class RegisterView(generics.CreateAPIView):
