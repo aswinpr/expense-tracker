@@ -4,7 +4,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from expenses.models import DEFAULT_CATEGORIES, PaymentWay, Transaction, UserCategory
+from expenses.models import DEFAULT_CATEGORIES, Transaction, UserCategory
 
 
 class CategoryTests(APITestCase):
@@ -71,7 +71,7 @@ class CategoryTests(APITestCase):
             amount="100.00",
             transaction_date="2026-12-12",
             category=custom,
-            payment_way=PaymentWay.GPAY_UPI,
+            payment_way="SBI Bank Account",
         )
         del_used = self.client.delete(reverse("category-detail", args=[custom.id]))
         self.assertEqual(del_used.status_code, status.HTTP_409_CONFLICT)

@@ -9,7 +9,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from expenses.models import PaymentWay, Transaction, UserCategory
+from expenses.models import Transaction, UserCategory
 
 
 class ExportAndMutationsTests(APITestCase):
@@ -26,7 +26,7 @@ class ExportAndMutationsTests(APITestCase):
             amount=Decimal("150.00"),
             transaction_date=date(2026, 12, 12),
             category=self.food,
-            payment_way=PaymentWay.GPAY_UPI,
+            payment_way="GPay UPI",
             notes='Lunch, "special" thali',
         )
         Transaction.objects.create(
@@ -34,7 +34,7 @@ class ExportAndMutationsTests(APITestCase):
             amount=Decimal("50000.00"),
             transaction_date=date(2025, 5, 1),
             category=self.food,
-            payment_way=PaymentWay.SALARY,
+            payment_way="Salary",
             notes="2025 salary",
         )
         self._auth(self.user_a)
@@ -60,7 +60,7 @@ class ExportAndMutationsTests(APITestCase):
         self._auth(self.user_a)
         patch_res = self.client.patch(
             detail_url,
-            {"amount": "200.50", "payment_way": PaymentWay.SALARY},
+            {"amount": "200.50", "payment_way": "Salary"},
             format="json",
         )
         self.assertEqual(patch_res.status_code, status.HTTP_200_OK)

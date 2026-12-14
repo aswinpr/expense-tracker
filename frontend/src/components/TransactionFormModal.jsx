@@ -9,7 +9,7 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
     const [amount, setAmount] = useState("");
     const [transactionDate, setTransactionDate] = useState(getTodayISO());
     const [categoryId, setCategoryId] = useState("");
-    const [paymentWay, setPaymentWay] = useState("GPay UPI");
+    const [paymentWay, setPaymentWay] = useState(PAYMENT_WAYS[0]);
     const [notes, setNotes] = useState("");
     const [error, setError] = useState(null);
     const [submitting, setSubmitting] = useState(false);
@@ -20,9 +20,14 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
     const [customPwSaving, setCustomPwSaving] = useState(false);
     const [customPwError, setCustomPwError] = useState(null);
 
-    const paymentWayOptions = paymentWays.length > 0
+    const basePaymentWayOptions = paymentWays.length > 0
         ? paymentWays
         : PAYMENT_WAYS.map((name) => ({ name, is_default: true }));
+    const legacyOption = editingTransaction?.payment_way &&
+        !basePaymentWayOptions.some((w) => w.name === editingTransaction.payment_way)
+        ? [{ name: editingTransaction.payment_way, is_default: true, is_legacy: true }]
+        : [];
+    const paymentWayOptions = [...legacyOption, ...basePaymentWayOptions];
     useEffect(() => {
         if (!isOpen)
             return;
@@ -37,7 +42,7 @@ export default function TransactionFormModal({ isOpen, onClose, categories, paym
             setAmount("");
             setTransactionDate(getTodayISO());
             setCategoryId(categories[0] ? String(categories[0].id) : "");
-            setPaymentWay("GPay UPI");
+            setPaymentWay(basePaymentWayOptions[0]?.name || PAYMENT_WAYS[0]);
             setNotes("");
         }
         setShowCustomPaymentWay(false);

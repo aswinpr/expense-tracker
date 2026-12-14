@@ -21,24 +21,51 @@ DEFAULT_CATEGORIES = [
 ]
 
 
-class PaymentWay(models.TextChoices):
-    GPAY_UPI = "GPay UPI", "GPay UPI"
-    GPAY_REWARDS = "GPay Rewards", "GPay Rewards"
-    AMAZON_PAY_UPI = "Amazon Pay UPI", "Amazon Pay UPI"
-    AMAZON_PAY_LATER = "Amazon Pay Later", "Amazon Pay Later"
-    AMAZON_PAY_WALLET = "Amazon Pay Wallet", "Amazon Pay Wallet"
-    AMAZON_PAY_GIFT_CARD = "Amazon Pay Gift Card", "Amazon Pay Gift Card"
-    DEBIT_CARD = "Debit Card", "Debit Card"
-    ATM = "ATM", "ATM"
-    ICICI_CREDIT_CARD = "ICICI Credit Card", "ICICI Credit Card"
-    SEND_BY_BROTHER = "Send by Brother", "Send by Brother"
-    SALARY = "Salary", "Salary"
+DEFAULT_PAYMENT_WAYS = [
+    "SBI Bank Account",
+    "Kotak Bank Account",
+    "Amazon Pay Wallet",
+    "Amazon Pay Later",
+    "Amazon Gift Card",
+    "ICICI Credit Card",
+    "Flipkart Pay Later",
+]
 
 
-INFLOW_PAYMENT_WAYS = frozenset({PaymentWay.SALARY, PaymentWay.SEND_BY_BROTHER})
+INFLOW_PAYMENT_WAYS = frozenset({"Salary", "Send by Brother"})
 CREDIT_PAYMENT_WAYS = frozenset(
-    {PaymentWay.ICICI_CREDIT_CARD, PaymentWay.AMAZON_PAY_LATER}
+    {"ICICI Credit Card", "Amazon Pay Later", "Flipkart Pay Later"}
 )
+
+
+class AccountCategory(models.TextChoices):
+    BANK = "bank", "Bank"
+    WALLET = "wallet", "Wallet"
+    GIFT_CARD = "gift_card", "Gift Card"
+    CREDIT_CARD = "credit_card", "Credit Card"
+    PAY_LATER = "pay_later", "Pay Later"
+
+
+LIQUID_ACCOUNT_CATEGORIES = frozenset(
+    {AccountCategory.BANK, AccountCategory.WALLET, AccountCategory.GIFT_CARD}
+)
+CREDIT_ACCOUNT_CATEGORIES = frozenset(
+    {AccountCategory.CREDIT_CARD, AccountCategory.PAY_LATER}
+)
+
+DEFAULT_ACCOUNTS = [
+    ("SBI Bank Account", AccountCategory.BANK),
+    ("Kotak Bank Account", AccountCategory.BANK),
+    ("Amazon Pay Wallet", AccountCategory.WALLET),
+    ("Amazon Gift Card", AccountCategory.GIFT_CARD),
+    ("ICICI Credit Card", AccountCategory.CREDIT_CARD),
+    ("Amazon Pay Later", AccountCategory.PAY_LATER),
+    ("Flipkart Pay Later", AccountCategory.PAY_LATER),
+]
+
+LEGACY_ACCOUNT_ALIASES = {
+    "Amazon Pay Gift Card": "Amazon Gift Card",
+}
 
 
 class EntryType(models.TextChoices):
@@ -80,6 +107,124 @@ class UserCategory(models.Model):
         return self.name
 
 
+class PaymentAccount(models.Model):
+    """User-scoped financial account (bank, wallet, gift card, credit card, pay later)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="accounts",
+    )
+    name = models.CharField(max_length=50)
+    account_category = models.CharField(
+        max_length=20,
+        choices=AccountCategory.choices,
+        default=AccountCategory.BANK,
+    )
+    opening_balance = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    credit_limit = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    is_default = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-is_default", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                "user",
+                name="uniq_payment_account_lower_name",
+            ),
+        ]
+
+    @property
+    def is_credit(self) -> bool:
+        return self.account_category in CREDIT_ACCOUNT_CATEGORIES
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.account_category})"
+
+
+class BillRepayment(models.Model):
+    """Repayment toward a credit card or pay-later account, optionally funded from a liquid account."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="bill_repayments",
+    )
+    credit_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.CASCADE,
+        related_name="repayments_received",
+    )
+    source_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="repayments_paid",
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    repayment_date = models.DateField()
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-repayment_date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.repayment_date} | ₹{self.amount} -> {self.credit_account.name}"
+
+
+def ensure_default_accounts_for_user(user) -> None:
+    """Idempotently seed the 7 default PaymentAccount rows for a user."""
+    if user is None or not getattr(user, "is_authenticated", True):
+        return
+    existing_lower = {
+        name.lower()
+        for name in PaymentAccount.objects.filter(user=user).values_list(
+            "name", flat=True
+        )
+    }
+    to_create = [
+        PaymentAccount(
+            user=user,
+            name=name,
+            account_category=category,
+            is_default=True,
+        )
+        for name, category in DEFAULT_ACCOUNTS
+        if name.lower() not in existing_lower
+    ]
+    if to_create:
+        PaymentAccount.objects.bulk_create(to_create)
+
+
+def resolve_account_for_payment_way(user_id: int, payment_way: str):
+    """Return matching PaymentAccount for a payment_way (including legacy aliases)."""
+    if not user_id or not payment_way:
+        return None
+    target_name = LEGACY_ACCOUNT_ALIASES.get(payment_way.strip(), payment_way.strip())
+    return PaymentAccount.objects.filter(
+        user_id=user_id, name__iexact=target_name
+    ).first()
+
+
 class UserPaymentWay(models.Model):
     """User-defined custom Payment Way option with default flow type."""
 
@@ -110,6 +255,124 @@ class UserPaymentWay(models.Model):
         return self.name
 
 
+class PaymentAccount(models.Model):
+    """User-scoped financial account (bank, wallet, gift card, credit card, pay later)."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="accounts",
+    )
+    name = models.CharField(max_length=50)
+    account_category = models.CharField(
+        max_length=20,
+        choices=AccountCategory.choices,
+        default=AccountCategory.BANK,
+    )
+    opening_balance = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=Decimal("0.00"),
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    credit_limit = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    is_default = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-is_default", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("name"),
+                "user",
+                name="uniq_payment_account_lower_name",
+            ),
+        ]
+
+    @property
+    def is_credit(self) -> bool:
+        return self.account_category in CREDIT_ACCOUNT_CATEGORIES
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.account_category})"
+
+
+class BillRepayment(models.Model):
+    """Repayment toward a credit card or pay-later account, optionally funded from a liquid account."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="bill_repayments",
+    )
+    credit_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.CASCADE,
+        related_name="repayments_received",
+    )
+    source_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="repayments_paid",
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    repayment_date = models.DateField()
+    notes = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-repayment_date", "-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.repayment_date} | ₹{self.amount} -> {self.credit_account.name}"
+
+
+def ensure_default_accounts_for_user(user) -> None:
+    """Idempotently seed the 7 default PaymentAccount rows for a user."""
+    if user is None or not getattr(user, "is_authenticated", True):
+        return
+    existing_lower = {
+        name.lower()
+        for name in PaymentAccount.objects.filter(user=user).values_list(
+            "name", flat=True
+        )
+    }
+    to_create = [
+        PaymentAccount(
+            user=user,
+            name=name,
+            account_category=category,
+            is_default=True,
+        )
+        for name, category in DEFAULT_ACCOUNTS
+        if name.lower() not in existing_lower
+    ]
+    if to_create:
+        PaymentAccount.objects.bulk_create(to_create)
+
+
+def resolve_account_for_payment_way(user_id: int, payment_way: str):
+    """Return matching PaymentAccount for a payment_way (including legacy aliases)."""
+    if not user_id or not payment_way:
+        return None
+    target_name = LEGACY_ACCOUNT_ALIASES.get(payment_way.strip(), payment_way.strip())
+    return PaymentAccount.objects.filter(
+        user_id=user_id, name__iexact=target_name
+    ).first()
+
+
 class Transaction(models.Model):
     """Single dated personal expense or inflow entry in INR (₹)."""
 
@@ -130,6 +393,13 @@ class Transaction(models.Model):
         related_name="transactions",
     )
     payment_way = models.CharField(max_length=50)
+    account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="transactions",
+    )
     entry_type = models.CharField(
         max_length=16,
         choices=EntryType.choices,
@@ -159,6 +429,12 @@ class Transaction(models.Model):
                 self.entry_type = custom_pw.default_entry_type
             elif self.entry_type not in (EntryType.EXPENSE, EntryType.INCOME):
                 self.entry_type = EntryType.EXPENSE
+        if self.user_id and self.account_id is None and self.payment_way:
+            matched_account = resolve_account_for_payment_way(
+                self.user_id, self.payment_way
+            )
+            if matched_account is not None:
+                self.account = matched_account
         super().save(*args, **kwargs)
 
     def __str__(self) -> str:

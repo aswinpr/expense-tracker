@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { deleteTransaction, downloadTransactionsCsv, fetchCategories, fetchPaymentWays, fetchSummary, fetchTransactions, PAYMENT_WAYS, } from "../api/expenses";
+import { deleteTransaction, downloadTransactionsCsv, fetchAccounts, fetchCategories, fetchPaymentWays, fetchSummary, fetchTransactions, PAYMENT_WAYS, } from "../api/expenses";
+import AccountBalanceModal from "../components/AccountBalanceModal";
+import AccountsOverview from "../components/AccountsOverview";
+import AddAccountModal from "../components/AddAccountModal";
+import BillRepaymentModal from "../components/BillRepaymentModal";
 import DailyGroupedList from "../components/DailyGroupedList";
 import FilterBar from "../components/FilterBar";
 import SummaryCards from "../components/SummaryCards";
@@ -10,9 +14,10 @@ export default function DashboardPage() {
     const { user, logout } = useAuth();
     const [activeTab, setActiveTab] = useState("ledger");
     const [categories, setCategories] = useState([]);
-    const [paymentWays, setPaymentWays] = useState(
+    const [selectablePaymentWays, setSelectablePaymentWays] = useState(
         PAYMENT_WAYS.map((name) => ({ name, is_default: true }))
     );
+    const [filterPaymentWays, setFilterPaymentWays] = useState(PAYMENT_WAYS);
     const [transactions, setTransactions] = useState([]);
     const [summary, setSummary] = useState(null);
     const [filters, setFilters] = useState({});
@@ -20,6 +25,11 @@ export default function DashboardPage() {
     const [error, setError] = useState(null);
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [editingTx, setEditingTx] = useState(null);
+    const [accountsData, setAccountsData] = useState(null);
+    const [editingAccount, setEditingAccount] = useState(null);
+    const [isRepayOpen, setIsRepayOpen] = useState(false);
+    const [repayTargetAccount, setRepayTargetAccount] = useState(null);
+    const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
     const hasActiveFilters = useMemo(() => Object.values(filters).some((v) => Boolean(v)), [filters]);
     const availableYears = useMemo(() => {
         const currentYear = new Date().getFullYear();
@@ -36,7 +46,23 @@ export default function DashboardPage() {
     }, []);
     const loadPaymentWays = useCallback(async () => {
         const data = await fetchPaymentWays();
-        setPaymentWays(data);
+        if (Array.isArray(data)) {
+            setSelectablePaymentWays(data);
+            setFilterPaymentWays(data.map((w) => (typeof w === "string" ? w : w.name)));
+        }
+        else {
+            setSelectablePaymentWays(data.selectable_options || []);
+            setFilterPaymentWays(data.filter_options || []);
+        }
+    }, []);
+    const loadAccounts = useCallback(async () => {
+        try {
+            const data = await fetchAccounts();
+            setAccountsData(data);
+        }
+        catch {
+            // Keep existing accounts state if transient error occurs
+        }
     }, []);
     const loadLedger = useCallback(async () => {
         setError(null);
@@ -65,7 +91,8 @@ export default function DashboardPage() {
     useEffect(() => {
         loadCategories();
         loadPaymentWays();
-    }, [loadCategories, loadPaymentWays]);
+        loadAccounts();
+    }, [loadCategories, loadPaymentWays, loadAccounts]);
     useEffect(() => {
         loadLedger();
     }, [loadLedger]);
@@ -75,6 +102,7 @@ export default function DashboardPage() {
         }
         await deleteTransaction(tx.id);
         loadLedger();
+        loadAccounts();
     };
     const handleExportFiltered = async () => {
         await downloadTransactionsCsv(filters, "expenses_filtered.csv");
@@ -128,10 +156,15 @@ export default function DashboardPage() {
           </button>
         </div>
 
-        {activeTab === "analytics" ? (<AnalyticsView categories={categories} paymentWays={paymentWays} availableYears={availableYears}/>) : (<>
+        {activeTab === "analytics" ? (<AnalyticsView categories={categories} paymentWays={filterPaymentWays} availableYears={availableYears}/>) : (<>
+            <AccountsOverview accountsData={accountsData} onEditBalanceOrLimit={(acc) => setEditingAccount(acc)} onPayBill={(acc) => {
+                setRepayTargetAccount(acc);
+                setIsRepayOpen(true);
+            }} onAddAccount={() => setIsAddAccountOpen(true)}/>
+
             <SummaryCards summary={summary}/>
 
-            <FilterBar filters={filters} categories={categories} paymentWays={paymentWays} availableYears={availableYears} onChange={setFilters} onClear={() => setFilters({})}/>
+            <FilterBar filters={filters} categories={categories} paymentWays={filterPaymentWays} availableYears={availableYears} onChange={setFilters} onClear={() => setFilters({})}/>
 
             {error && (<div className="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
                 {error}
@@ -146,6 +179,21 @@ export default function DashboardPage() {
           </>)}
       </main>
 
-      <TransactionFormModal isOpen={isFormOpen} onClose={() => setIsFormOpen(false)} categories={categories} paymentWays={paymentWays} onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])} onPaymentWayCreated={(pw) => setPaymentWays((prev) => [...prev, pw])} onSaved={loadLedger} editingTransaction={editingTx}/>
+      <TransactionFormModal isOpen={isFormOpen} onClose={() => setIsFormOpen(false)} categories={categories} paymentWays={selectablePaymentWays} onCategoryCreated={(cat) => setCategories((prev) => [...prev, cat])} onPaymentWayCreated={(pw) => {
+            setSelectablePaymentWays((prev) => [...prev, pw]);
+            setFilterPaymentWays((prev) => (prev.includes(pw.name) ? prev : [...prev, pw.name]));
+        }} onSaved={() => {
+            loadLedger();
+            loadAccounts();
+        }} editingTransaction={editingTx}/>
+
+      <AccountBalanceModal account={editingAccount} onClose={() => setEditingAccount(null)} onSaved={loadAccounts}/>
+
+      <BillRepaymentModal isOpen={isRepayOpen} initialCreditAccount={repayTargetAccount} accounts={accountsData?.accounts || []} onClose={() => setIsRepayOpen(false)} onSaved={loadAccounts}/>
+
+      <AddAccountModal isOpen={isAddAccountOpen} onClose={() => setIsAddAccountOpen(false)} onCreated={() => {
+            loadAccounts();
+            loadPaymentWays();
+        }}/>
     </div>);
 }

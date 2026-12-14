@@ -6,12 +6,17 @@ from django.db.models import Q
 from rest_framework import serializers
 
 from .models import (
+    CREDIT_ACCOUNT_CATEGORIES,
+    DEFAULT_PAYMENT_WAYS,
     INFLOW_PAYMENT_WAYS,
+    AccountCategory,
+    BillRepayment,
     EntryType,
-    PaymentWay,
+    PaymentAccount,
     Transaction,
     UserCategory,
     UserPaymentWay,
+    resolve_account_for_payment_way,
 )
 
 
@@ -110,7 +115,7 @@ class UserPaymentWaySerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "Payment way name cannot exceed 50 characters."
             )
-        if any(default_name.lower() == trimmed.lower() for default_name in PaymentWay.values):
+        if any(default_name.lower() == trimmed.lower() for default_name in DEFAULT_PAYMENT_WAYS):
             raise serializers.ValidationError(
                 f"Payment way '{trimmed}' already exists as a built-in option."
             )
@@ -142,6 +147,9 @@ class TransactionSerializer(serializers.ModelSerializer):
         min_value=Decimal("0.01"),
     )
     payment_way = serializers.CharField(max_length=50)
+    entry_type = serializers.ChoiceField(
+        choices=EntryType.choices, required=False
+    )
 
     class Meta:
         model = Transaction
@@ -152,23 +160,48 @@ class TransactionSerializer(serializers.ModelSerializer):
             "category",
             "category_name",
             "payment_way",
+            "account",
             "entry_type",
             "notes",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "entry_type", "created_at", "updated_at")
+        read_only_fields = ("id", "account", "created_at", "updated_at")
 
     def validate_payment_way(self, value: str) -> str:
         trimmed = value.strip()
-        if trimmed in PaymentWay.values:
+        if not trimmed:
+            raise serializers.ValidationError("Payment way cannot be empty.")
+        if len(trimmed) > 50:
+            raise serializers.ValidationError(
+                "Payment way cannot exceed 50 characters."
+            )
+        if trimmed in DEFAULT_PAYMENT_WAYS:
             return trimmed
         request = self.context.get("request")
         user = getattr(request, "user", None)
-        if user is not None and UserPaymentWay.objects.filter(
-            user=user, name=trimmed
-        ).exists():
-            return trimmed
+        if user is not None and getattr(user, "is_authenticated", False):
+            if UserPaymentWay.objects.filter(user=user, name=trimmed).exists():
+                return trimmed
+            if PaymentAccount.objects.filter(user=user, name=trimmed).exists():
+                return trimmed
+            if Transaction.objects.filter(user=user, payment_way=trimmed).exists():
+                return trimmed
+        if self.instance is not None:
+            is_legacy = self.instance.payment_way not in DEFAULT_PAYMENT_WAYS and not (
+                user is not None
+                and getattr(user, "is_authenticated", False)
+                and (
+                    UserPaymentWay.objects.filter(
+                        user=user, name=self.instance.payment_way
+                    ).exists()
+                    or PaymentAccount.objects.filter(
+                        user=user, name=self.instance.payment_way
+                    ).exists()
+                )
+            )
+            if is_legacy:
+                return trimmed
         raise serializers.ValidationError(
             f"'{trimmed}' is not a valid payment way for your account."
         )
@@ -193,14 +226,206 @@ class TransactionSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         user = self.context["request"].user
         validated_data["user"] = user
-        validated_data["entry_type"] = self._resolve_entry_type(
-            validated_data["payment_way"], user
+        if "entry_type" not in validated_data:
+            validated_data["entry_type"] = self._resolve_entry_type(
+                validated_data["payment_way"], user
+            )
+        validated_data["account"] = resolve_account_for_payment_way(
+            user.id, validated_data["payment_way"]
         )
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
         payment_way = validated_data.get("payment_way", instance.payment_way)
-        validated_data["entry_type"] = self._resolve_entry_type(
-            payment_way, instance.user
-        )
+        if "entry_type" not in validated_data:
+            validated_data["entry_type"] = self._resolve_entry_type(
+                payment_way, instance.user
+            )
+        if "payment_way" in validated_data:
+            validated_data["account"] = resolve_account_for_payment_way(
+                instance.user_id, payment_way
+            )
         return super().update(instance, validated_data)
+
+
+def _fmt_dec(val: Decimal | None) -> str | None:
+    if val is None:
+        return None
+    return f"{val:.2f}"
+
+
+class PaymentAccountSerializer(serializers.ModelSerializer):
+    """Serializes PaymentAccount with live PostgreSQL-aggregated balances and credit metrics."""
+
+    name = serializers.CharField(max_length=50, trim_whitespace=True)
+    account_category = serializers.ChoiceField(
+        choices=AccountCategory.choices, required=False, default=AccountCategory.BANK
+    )
+    opening_balance = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
+    credit_limit = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        allow_null=True,
+    )
+    is_credit = serializers.SerializerMethodField()
+    total_inflows = serializers.SerializerMethodField()
+    total_outflows = serializers.SerializerMethodField()
+    repayments_paid = serializers.SerializerMethodField()
+    repayments_received = serializers.SerializerMethodField()
+    current_balance = serializers.SerializerMethodField()
+    used_amount = serializers.SerializerMethodField()
+    available_credit = serializers.SerializerMethodField()
+    utilization_percent = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PaymentAccount
+        fields = (
+            "id",
+            "name",
+            "account_category",
+            "is_credit",
+            "opening_balance",
+            "credit_limit",
+            "total_inflows",
+            "total_outflows",
+            "repayments_paid",
+            "repayments_received",
+            "current_balance",
+            "used_amount",
+            "available_credit",
+            "utilization_percent",
+            "is_default",
+            "created_at",
+        )
+        read_only_fields = ("id", "is_default", "created_at")
+
+    def validate_name(self, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise serializers.ValidationError("Account name cannot be empty.")
+        if len(trimmed) > 50:
+            raise serializers.ValidationError(
+                "Account name cannot exceed 50 characters."
+            )
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        qs = PaymentAccount.objects.filter(user=user, name__iexact=trimmed)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(
+                f"Account '{trimmed}' already exists."
+            )
+        return trimmed
+
+    def _agg(self, obj, attr: str) -> Decimal:
+        val = getattr(obj, attr, None)
+        return val if val is not None else Decimal("0.00")
+
+    def get_is_credit(self, obj) -> bool:
+        return obj.account_category in CREDIT_ACCOUNT_CATEGORIES
+
+    def get_total_inflows(self, obj) -> str:
+        return _fmt_dec(self._agg(obj, "agg_inflows"))
+
+    def get_total_outflows(self, obj) -> str:
+        return _fmt_dec(self._agg(obj, "agg_outflows"))
+
+    def get_repayments_paid(self, obj) -> str:
+        return _fmt_dec(self._agg(obj, "agg_repayments_paid"))
+
+    def get_repayments_received(self, obj) -> str:
+        return _fmt_dec(self._agg(obj, "agg_repayments_received"))
+
+    def get_current_balance(self, obj) -> str | None:
+        if obj.account_category in CREDIT_ACCOUNT_CATEGORIES:
+            return None
+        balance = (
+            obj.opening_balance
+            + self._agg(obj, "agg_inflows")
+            - self._agg(obj, "agg_outflows")
+            - self._agg(obj, "agg_repayments_paid")
+        )
+        return _fmt_dec(balance)
+
+    def _calc_used(self, obj) -> Decimal:
+        return (
+            self._agg(obj, "agg_outflows")
+            - self._agg(obj, "agg_inflows")
+            - self._agg(obj, "agg_repayments_received")
+        )
+
+    def get_used_amount(self, obj) -> str | None:
+        if obj.account_category not in CREDIT_ACCOUNT_CATEGORIES:
+            return None
+        return _fmt_dec(self._calc_used(obj))
+
+    def get_available_credit(self, obj) -> str | None:
+        if obj.account_category not in CREDIT_ACCOUNT_CATEGORIES:
+            return None
+        if obj.credit_limit is None:
+            return None
+        return _fmt_dec(obj.credit_limit - self._calc_used(obj))
+
+    def get_utilization_percent(self, obj) -> str | None:
+        if obj.account_category not in CREDIT_ACCOUNT_CATEGORIES:
+            return None
+        if obj.credit_limit is None or obj.credit_limit <= Decimal("0.00"):
+            return None
+        used = max(Decimal("0.00"), self._calc_used(obj))
+        pct = (used / obj.credit_limit) * Decimal("100.00")
+        return f"{pct:.2f}"
+
+
+class BillRepaymentSerializer(serializers.ModelSerializer):
+    """Validates and serializes credit card / pay-later bill repayments."""
+
+    credit_account_name = serializers.CharField(
+        source="credit_account.name", read_only=True
+    )
+    source_account_name = serializers.CharField(
+        source="source_account.name", read_only=True, default=None
+    )
+    amount = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+
+    class Meta:
+        model = BillRepayment
+        fields = (
+            "id",
+            "credit_account",
+            "credit_account_name",
+            "source_account",
+            "source_account_name",
+            "amount",
+            "repayment_date",
+            "notes",
+            "created_at",
+        )
+        read_only_fields = ("id", "credit_account", "created_at")
+
+    def validate_source_account(self, account):
+        if account is None:
+            return None
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if account.user_id != getattr(user, "id", None):
+            raise serializers.ValidationError(
+                "Selected source account is not available for your account."
+            )
+        if account.account_category in CREDIT_ACCOUNT_CATEGORIES:
+            raise serializers.ValidationError(
+                "Source account must be a Bank, Wallet, or Gift Card account."
+            )
+        return account

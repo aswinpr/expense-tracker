@@ -1,5 +1,5 @@
 import { formatINR } from "../utils/currency";
-const CREDIT_WAYS = new Set(["ICICI Credit Card", "Amazon Pay Later"]);
+const CREDIT_WAYS = new Set(["ICICI Credit Card", "Amazon Pay Later", "Flipkart Pay Later"]);
 export default function DailyGroupedList({ transactions, dailyTotals, onEdit, onDelete, onClearFilters, hasActiveFilters, }) {
     if (transactions.length === 0) {
         return (<div className="rounded-xl bg-white border border-slate-200 p-10 text-center shadow-sm">

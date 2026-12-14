@@ -7,7 +7,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from expenses.models import PaymentWay, Transaction, UserCategory
+from expenses.models import Transaction, UserCategory
 
 
 class FilterAndPrecisionTests(APITestCase):
@@ -26,7 +26,7 @@ class FilterAndPrecisionTests(APITestCase):
             amount=Decimal("0.10"),
             transaction_date=date(2025, 1, 10),
             category=self.food,
-            payment_way=PaymentWay.GPAY_UPI,
+            payment_way="GPay UPI",
             notes="Morning chai",
         )
         Transaction.objects.create(
@@ -34,7 +34,7 @@ class FilterAndPrecisionTests(APITestCase):
             amount=Decimal("0.20"),
             transaction_date=date(2026, 6, 15),
             category=self.fuel,
-            payment_way=PaymentWay.DEBIT_CARD,
+            payment_way="Debit Card",
             notes="Petrol refill",
         )
         Transaction.objects.create(
@@ -42,7 +42,7 @@ class FilterAndPrecisionTests(APITestCase):
             amount=Decimal("9999999999.99"),
             transaction_date=date(2026, 12, 12),
             category=self.food,
-            payment_way=PaymentWay.GPAY_UPI,
+            payment_way="GPay UPI",
             notes="Large test chai",
         )
 
@@ -51,7 +51,7 @@ class FilterAndPrecisionTests(APITestCase):
             self.list_url,
             {
                 "year": "2026",
-                "payment_way": PaymentWay.GPAY_UPI,
+                "payment_way": "GPay UPI",
                 "category": str(self.food.id),
                 "search": "CHAI",
             },

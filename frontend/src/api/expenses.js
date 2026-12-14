@@ -1,16 +1,12 @@
 import apiClient from "./client";
 export const PAYMENT_WAYS = [
-    "GPay UPI",
-    "GPay Rewards",
-    "Amazon Pay UPI",
-    "Amazon Pay Later",
+    "SBI Bank Account",
+    "Kotak Bank Account",
     "Amazon Pay Wallet",
-    "Amazon Pay Gift Card",
-    "Debit Card",
-    "ATM",
+    "Amazon Pay Later",
+    "Amazon Gift Card",
     "ICICI Credit Card",
-    "Send by Brother",
-    "Salary",
+    "Flipkart Pay Later",
 ];
 function buildQueryParams(filters) {
     const params = {};
@@ -42,6 +38,22 @@ export async function createPaymentWay(name, defaultEntryType = "expense") {
         name,
         default_entry_type: defaultEntryType,
     });
+    return res.data;
+}
+export async function fetchAccounts() {
+    const res = await apiClient.get("/accounts/");
+    return res.data;
+}
+export async function createAccount(payload) {
+    const res = await apiClient.post("/accounts/", payload);
+    return res.data;
+}
+export async function updateAccount(id, payload) {
+    const res = await apiClient.patch(`/accounts/${id}/`, payload);
+    return res.data;
+}
+export async function repayAccount(id, payload) {
+    const res = await apiClient.post(`/accounts/${id}/repay/`, payload);
     return res.data;
 }
 export async function fetchTransactions(filters = {}) {

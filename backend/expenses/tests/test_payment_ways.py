@@ -8,7 +8,12 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from expenses.models import EntryType, PaymentWay, UserCategory
+from expenses.models import (
+    DEFAULT_PAYMENT_WAYS,
+    EntryType,
+    Transaction,
+    UserCategory,
+)
 
 
 class CustomPaymentWayTests(APITestCase):
@@ -28,7 +33,7 @@ class CustomPaymentWayTests(APITestCase):
         token = str(RefreshToken.for_user(user).access_token)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-    def test_list_returns_11_defaults_merged_with_user_customs(self):
+    def test_list_returns_7_defaults_merged_with_user_customs(self):
         self.client.post(
             self.pw_url,
             {"name": "  HDFC Credit Card  ", "default_entry_type": "expense"},
@@ -36,11 +41,13 @@ class CustomPaymentWayTests(APITestCase):
         )
         res = self.client.get(self.pw_url)
         self.assertEqual(res.status_code, status.HTTP_200_OK)
-        names = [item["name"] for item in res.data]
-        for default_name in PaymentWay.values:
+        selectable = res.data["selectable_options"]
+        names = [item["name"] for item in selectable]
+        for default_name in DEFAULT_PAYMENT_WAYS:
             self.assertIn(default_name, names)
         self.assertIn("HDFC Credit Card", names)
-        self.assertEqual(len(res.data), 12)
+        self.assertEqual(len(selectable), 8)
+        self.assertEqual(res.data["filter_options"], names)
 
     def test_reject_empty_over_50_and_case_insensitive_duplicates(self):
         # Empty / whitespace
@@ -58,7 +65,7 @@ class CustomPaymentWayTests(APITestCase):
         # Duplicate of built-in default (case-insensitive)
         self.assertEqual(
             self.client.post(
-                self.pw_url, {"name": "gpay upi"}, format="json"
+                self.pw_url, {"name": "sbi bank account"}, format="json"
             ).status_code,
             status.HTTP_400_BAD_REQUEST,
         )
@@ -96,7 +103,7 @@ class CustomPaymentWayTests(APITestCase):
         # User B does not see "Freelance" and cannot use it
         self._auth(self.user_b)
         bob_list = self.client.get(self.pw_url)
-        self.assertEqual(len(bob_list.data), 11)
+        self.assertEqual(len(bob_list.data["selectable_options"]), 7)
         bob_tx = self.client.post(
             self.tx_url,
             {
@@ -149,3 +156,34 @@ class CustomPaymentWayTests(APITestCase):
         ways = {w["payment_way"]: w for w in ana_res.data["payment_way_breakdown"]}
         self.assertTrue(ways["Freelance"]["is_inflow"])
         self.assertEqual(ana_res.data["kpi_summary"]["total_inflows"], "8000.00")
+
+    def test_filter_options_include_historical_legacy_ways_scoped_to_user(self):
+        Transaction.objects.create(
+            user=self.user_a,
+            amount="120.00",
+            transaction_date=date(2025, 4, 10),
+            category=self.food,
+            payment_way="GPay UPI",
+        )
+        Transaction.objects.create(
+            user=self.user_a,
+            amount="500.00",
+            transaction_date=date(2025, 4, 11),
+            category=self.food,
+            payment_way="Send by Brother",
+        )
+        Transaction.objects.create(
+            user=self.user_b,
+            amount="200.00",
+            transaction_date=date(2025, 4, 12),
+            category=self.food,
+            payment_way="ATM",
+        )
+
+        res_a = self.client.get(self.pw_url)
+        self.assertEqual(res_a.status_code, status.HTTP_200_OK)
+        selectable_names = [item["name"] for item in res_a.data["selectable_options"]]
+        self.assertEqual(selectable_names, DEFAULT_PAYMENT_WAYS)
+        self.assertIn("GPay UPI", res_a.data["filter_options"])
+        self.assertIn("Send by Brother", res_a.data["filter_options"])
+        self.assertNotIn("ATM", res_a.data["filter_options"])

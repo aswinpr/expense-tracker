@@ -7,7 +7,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from expenses.models import EntryType, PaymentWay, Transaction, UserCategory
+from expenses.models import EntryType, Transaction, UserCategory, UserPaymentWay
 
 
 class TransactionTests(APITestCase):
@@ -34,7 +34,7 @@ class TransactionTests(APITestCase):
                 "amount": "1234.56",
                 "transaction_date": "2026-12-12",
                 "category": self.food.id,
-                "payment_way": PaymentWay.GPAY_UPI,
+                "payment_way": "SBI Bank Account",
                 "notes": "Dinner",
             },
             format="json",
@@ -43,13 +43,18 @@ class TransactionTests(APITestCase):
         self.assertEqual(res_outflow.data["amount"], "1234.56")
         self.assertEqual(res_outflow.data["entry_type"], EntryType.EXPENSE)
 
+        UserPaymentWay.objects.create(
+            user=self.user_a,
+            name="Salary Custom",
+            default_entry_type=EntryType.INCOME,
+        )
         res_inflow = self.client.post(
             self.list_url,
             {
                 "amount": "50000.00",
                 "transaction_date": "2026-12-01",
                 "category": self.food.id,
-                "payment_way": PaymentWay.SALARY,
+                "payment_way": "Salary Custom",
                 "notes": "Monthly salary",
             },
             format="json",
@@ -65,7 +70,7 @@ class TransactionTests(APITestCase):
                     "amount": bad_amount,
                     "transaction_date": "2026-12-12",
                     "category": self.food.id,
-                    "payment_way": PaymentWay.GPAY_UPI,
+                    "payment_way": "SBI Bank Account",
                 },
                 format="json",
             )
@@ -91,7 +96,7 @@ class TransactionTests(APITestCase):
                 "amount": "100.00",
                 "transaction_date": "2026-12-12",
                 "category": self.bob_cat.id,
-                "payment_way": PaymentWay.GPAY_UPI,
+                "payment_way": "SBI Bank Account",
             },
             format="json",
         )
@@ -103,7 +108,7 @@ class TransactionTests(APITestCase):
             amount=Decimal("250.00"),
             transaction_date=date(2026, 12, 12),
             category=self.food,
-            payment_way=PaymentWay.DEBIT_CARD,
+            payment_way="Kotak Bank Account",
         )
         self._auth(self.user_b)
         list_res = self.client.get(self.list_url)
@@ -112,3 +117,54 @@ class TransactionTests(APITestCase):
 
         detail_res = self.client.get(reverse("transaction-detail", args=[tx_a.id]))
         self.assertEqual(detail_res.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_legacy_transactions_load_edit_and_preserve_inflow_without_migration(self):
+        legacy_gpay = Transaction.objects.create(
+            user=self.user_a,
+            amount=Decimal("250.00"),
+            transaction_date=date(2025, 3, 10),
+            category=self.food,
+            payment_way="GPay UPI",
+            notes="Legacy chai",
+        )
+        legacy_inflow = Transaction.objects.create(
+            user=self.user_a,
+            amount=Decimal("3000.00"),
+            transaction_date=date(2025, 3, 11),
+            category=self.food,
+            payment_way="Send by Brother",
+            notes="Legacy transfer",
+        )
+        self.assertEqual(legacy_inflow.entry_type, EntryType.INCOME)
+
+        # Both legacy records load cleanly
+        list_res = self.client.get(self.list_url)
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_res.data["count"], 2)
+
+        # Editing legacy record without changing payment_way succeeds
+        patch_gpay = self.client.patch(
+            reverse("transaction-detail", args=[legacy_gpay.id]),
+            {"amount": "275.50", "notes": "Updated legacy chai"},
+            format="json",
+        )
+        self.assertEqual(patch_gpay.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_gpay.data["payment_way"], "GPay UPI")
+        self.assertEqual(patch_gpay.data["amount"], "275.50")
+
+        # Editing legacy inflow preserves entry_type='income'
+        patch_inflow = self.client.patch(
+            reverse("transaction-detail", args=[legacy_inflow.id]),
+            {"amount": "3500.00", "payment_way": "Send by Brother"},
+            format="json",
+        )
+        self.assertEqual(patch_inflow.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_inflow.data["entry_type"], EntryType.INCOME)
+
+        # Reject empty payment_way even on legacy edit
+        bad_empty = self.client.patch(
+            reverse("transaction-detail", args=[legacy_gpay.id]),
+            {"payment_way": "   "},
+            format="json",
+        )
+        self.assertEqual(bad_empty.status_code, status.HTTP_400_BAD_REQUEST)

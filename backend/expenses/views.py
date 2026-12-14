@@ -2,7 +2,7 @@ import csv
 from decimal import Decimal
 
 from django.contrib.auth import authenticate
-from django.db.models import Count, DecimalField, ProtectedError, Q, Sum
+from django.db.models import Count, DecimalField, OuterRef, ProtectedError, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
 from django.http import HttpResponse
 from rest_framework import generics, mixins, permissions, status, viewsets
@@ -16,15 +16,21 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .analytics import build_analytics_payload
 from .filters import TransactionFilter
 from .models import (
+    CREDIT_ACCOUNT_CATEGORIES,
     CREDIT_PAYMENT_WAYS,
+    DEFAULT_PAYMENT_WAYS,
     INFLOW_PAYMENT_WAYS,
+    BillRepayment,
     EntryType,
-    PaymentWay,
+    PaymentAccount,
     Transaction,
     UserCategory,
     UserPaymentWay,
+    ensure_default_accounts_for_user,
 )
 from .serializers import (
+    BillRepaymentSerializer,
+    PaymentAccountSerializer,
     RegisterSerializer,
     TransactionSerializer,
     UserCategorySerializer,
@@ -169,7 +175,7 @@ class CategoryViewSet(
 
 
 class PaymentWayView(APIView):
-    """Lists 11 built-in Payment Ways merged with user's custom options, and creates custom ones."""
+    """Lists selectable Payment Ways (7 defaults + user customs) and filter options (+ historical)."""
 
     def get(self, request):
         defaults = [
@@ -181,13 +187,47 @@ class PaymentWayView(APIView):
                 ),
                 "is_default": True,
             }
-            for way in PaymentWay.values
+            for way in DEFAULT_PAYMENT_WAYS
         ]
         customs = UserPaymentWaySerializer(
             UserPaymentWay.objects.filter(user=request.user).order_by("name"),
             many=True,
         ).data
-        return Response(defaults + list(customs), status=status.HTTP_200_OK)
+        ensure_default_accounts_for_user(request.user)
+        custom_accounts = PaymentAccount.objects.filter(
+            user=request.user, is_default=False
+        ).order_by("name")
+        existing_names = {item["name"].lower() for item in defaults + list(customs)}
+        account_options = [
+            {
+                "id": acc.id,
+                "name": acc.name,
+                "default_entry_type": EntryType.EXPENSE,
+                "is_default": False,
+            }
+            for acc in custom_accounts
+            if acc.name.lower() not in existing_names
+        ]
+        selectable_options = defaults + list(customs) + account_options
+
+        selectable_names = [item["name"] for item in selectable_options]
+        seen = set(selectable_names)
+        historical_names = sorted(
+            way
+            for way in Transaction.objects.filter(user=request.user)
+            .values_list("payment_way", flat=True)
+            .distinct()
+            if way and way not in seen
+        )
+        filter_options = selectable_names + historical_names
+
+        return Response(
+            {
+                "selectable_options": selectable_options,
+                "filter_options": filter_options,
+            },
+            status=status.HTTP_200_OK,
+        )
 
     def post(self, request):
         serializer = UserPaymentWaySerializer(
@@ -196,6 +236,144 @@ class PaymentWayView(APIView):
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+def _annotated_accounts_queryset(user):
+    inflows_sq = (
+        Transaction.objects.filter(
+            account_id=OuterRef("pk"), entry_type=EntryType.INCOME
+        )
+        .values("account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    outflows_sq = (
+        Transaction.objects.filter(
+            account_id=OuterRef("pk"), entry_type=EntryType.EXPENSE
+        )
+        .values("account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    repay_paid_sq = (
+        BillRepayment.objects.filter(source_account_id=OuterRef("pk"))
+        .values("source_account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    repay_recv_sq = (
+        BillRepayment.objects.filter(credit_account_id=OuterRef("pk"))
+        .values("credit_account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    return (
+        PaymentAccount.objects.filter(user=user)
+        .annotate(
+            agg_inflows=Coalesce(Subquery(inflows_sq, output_field=DECIMAL_OUT), ZERO),
+            agg_outflows=Coalesce(Subquery(outflows_sq, output_field=DECIMAL_OUT), ZERO),
+            agg_repayments_paid=Coalesce(
+                Subquery(repay_paid_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_repayments_received=Coalesce(
+                Subquery(repay_recv_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+        )
+        .order_by("-is_default", "id")
+    )
+
+
+class PaymentAccountListCreateView(APIView):
+    """Lists user PaymentAccounts with live PostgreSQL aggregations and creates custom accounts."""
+
+    def get(self, request):
+        ensure_default_accounts_for_user(request.user)
+        accounts = list(_annotated_accounts_queryset(request.user))
+        serialized = PaymentAccountSerializer(
+            accounts, many=True, context={"request": request}
+        ).data
+
+        total_liquid = ZERO
+        total_credit_dues = ZERO
+        for acc_data in serialized:
+            if acc_data["is_credit"]:
+                used = Decimal(acc_data["used_amount"] or "0.00")
+                if used > ZERO:
+                    total_credit_dues += used
+            else:
+                total_liquid += Decimal(acc_data["current_balance"] or "0.00")
+
+        return Response(
+            {
+                "accounts": serialized,
+                "summary": {
+                    "total_liquid_cash": _fmt_dec(total_liquid),
+                    "total_credit_dues": _fmt_dec(total_credit_dues),
+                },
+            },
+            status=status.HTTP_200_OK,
+        )
+
+    def post(self, request):
+        ensure_default_accounts_for_user(request.user)
+        serializer = PaymentAccountSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        account = serializer.save(user=request.user, is_default=False)
+        annotated = _annotated_accounts_queryset(request.user).get(pk=account.pk)
+        return Response(
+            PaymentAccountSerializer(annotated, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class PaymentAccountDetailView(APIView):
+    """Updates opening_balance or credit_limit on a user-owned PaymentAccount."""
+
+    def patch(self, request, pk):
+        try:
+            account = PaymentAccount.objects.get(pk=pk, user=request.user)
+        except PaymentAccount.DoesNotExist:
+            return Response(
+                {"detail": "Account not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        serializer = PaymentAccountSerializer(
+            account, data=request.data, partial=True, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        annotated = _annotated_accounts_queryset(request.user).get(pk=account.pk)
+        return Response(
+            PaymentAccountSerializer(annotated, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class BillRepaymentCreateView(APIView):
+    """Records a bill repayment toward a credit card or pay-later account."""
+
+    def post(self, request, pk):
+        try:
+            credit_account = PaymentAccount.objects.get(pk=pk, user=request.user)
+        except PaymentAccount.DoesNotExist:
+            return Response(
+                {"detail": "Account not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+        if credit_account.account_category not in CREDIT_ACCOUNT_CATEGORIES:
+            return Response(
+                {"detail": "Bill repayments can only target Credit Card or Pay Later accounts."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = BillRepaymentSerializer(
+            data=request.data, context={"request": request}
+        )
+        serializer.is_valid(raise_exception=True)
+        repayment = serializer.save(user=request.user, credit_account=credit_account)
+        return Response(
+            BillRepaymentSerializer(repayment, context={"request": request}).data,
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class TransactionViewSet(viewsets.ModelViewSet):

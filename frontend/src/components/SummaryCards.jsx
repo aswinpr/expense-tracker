@@ -60,7 +60,7 @@ export default function SummaryCards({ summary }) {
             {formatINR(summary.credit_usage)}
           </p>
           <p className="mt-1 text-xs text-slate-400">
-            ICICI Credit Card &amp; Amazon Pay Later
+            ICICI Credit Card, Amazon Pay Later &amp; Flipkart Pay Later
           </p>
         </div>
       </div>

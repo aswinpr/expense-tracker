@@ -2,10 +2,13 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    BillRepaymentCreateView,
     CategoryViewSet,
     HealthView,
     LoginView,
     MeView,
+    PaymentAccountDetailView,
+    PaymentAccountListCreateView,
     PaymentWayView,
     RefreshView,
     RegisterView,
@@ -23,5 +26,8 @@ urlpatterns = [
     path("auth/refresh/", RefreshView.as_view(), name="auth-refresh"),
     path("auth/me/", MeView.as_view(), name="auth-me"),
     path("payment-ways/", PaymentWayView.as_view(), name="payment-ways"),
+    path("accounts/", PaymentAccountListCreateView.as_view(), name="account-list"),
+    path("accounts/<int:pk>/", PaymentAccountDetailView.as_view(), name="account-detail"),
+    path("accounts/<int:pk>/repay/", BillRepaymentCreateView.as_view(), name="account-repay"),
     path("", include(router.urls)),
 ]
