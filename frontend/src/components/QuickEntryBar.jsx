@@ -20,6 +20,11 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
     const [showNewCat, setShowNewCat] = useState(false);
     const [newCatName, setNewCatName] = useState("");
     const [paymentWay, setPaymentWay] = useState(PAYMENT_WAYS[0]);
+    const [destAccountId, setDestAccountId] = useState("");
+    const [isSplit, setIsSplit] = useState(false);
+    const [splitAccount1Id, setSplitAccount1Id] = useState("");
+    const [splitAmount1, setSplitAmount1] = useState("");
+    const [splitAccount2Id, setSplitAccount2Id] = useState("");
     const [notes, setNotes] = useState("");
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
@@ -35,6 +40,16 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
             setCategoryId(String(categories[0].id));
         }
     }, [categories, categoryId]);
+    useEffect(() => {
+        if (accounts.length >= 2) {
+            if (!destAccountId)
+                setDestAccountId(String(accounts[1].id));
+            if (!splitAccount1Id)
+                setSplitAccount1Id(String(accounts[0].id));
+            if (!splitAccount2Id)
+                setSplitAccount2Id(String(accounts[1].id));
+        }
+    }, [accounts, destAccountId, splitAccount1Id, splitAccount2Id]);
 
     useEffect(() => {
         const handleKeyDown = (e) => {
@@ -94,22 +109,58 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
             setError("Enter a valid positive amount in ₹.");
             return;
         }
-        if (!categoryId) {
-            setError("Select a category.");
-            return;
-        }
         setError(null);
         setSaving(true);
         try {
-            await createTransaction({
-                amount: Number(amount).toFixed(2),
-                transaction_date: transactionDate,
-                category: Number(categoryId),
-                payment_way: paymentWay,
-                entry_type: entryType,
-                notes: notes.trim(),
-            });
+            let payload;
+            if (entryType === "transfer") {
+                const srcAcc = accounts.find((a) => a.name === paymentWay);
+                if (!srcAcc || !destAccountId || String(srcAcc.id) === String(destAccountId)) {
+                    setError("Select two different accounts for transfer.");
+                    setSaving(false);
+                    return;
+                }
+                payload = {
+                    entry_type: "transfer",
+                    amount: Number(amount).toFixed(2),
+                    transaction_date: transactionDate,
+                    source_account: srcAcc.id,
+                    destination_account: Number(destAccountId),
+                    notes: notes.trim(),
+                };
+            }
+            else {
+                if (!categoryId) {
+                    setError("Select a category.");
+                    setSaving(false);
+                    return;
+                }
+                payload = {
+                    amount: Number(amount).toFixed(2),
+                    transaction_date: transactionDate,
+                    category: Number(categoryId),
+                    payment_way: paymentWay,
+                    entry_type: entryType,
+                    notes: notes.trim(),
+                };
+                if (entryType === "expense" && isSplit) {
+                    const a1 = Number(splitAmount1) || 0;
+                    const total = Number(amount) || 0;
+                    const a2 = Number((total - a1).toFixed(2));
+                    if (a1 <= 0 || a2 <= 0 || splitAccount1Id === splitAccount2Id) {
+                        setError("Enter valid positive split amounts across two different accounts.");
+                        setSaving(false);
+                        return;
+                    }
+                    payload.splits = [
+                        { account: Number(splitAccount1Id), amount: a1.toFixed(2) },
+                        { account: Number(splitAccount2Id), amount: a2.toFixed(2) },
+                    ];
+                }
+            }
+            await createTransaction(payload);
             setAmount("");
+            setSplitAmount1("");
             setNotes("");
             setToast("Saved!");
             setTimeout(() => setToast(null), 1800);
@@ -144,6 +195,12 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
           </button>
           <button type="button" onClick={() => setEntryType("income")} className={`rounded-md px-3 py-1 font-semibold ${entryType === "income" ? "bg-emerald-600 text-white" : "text-slate-600"}`}>
             Income
+          </button>
+          <button type="button" onClick={() => {
+            setEntryType("transfer");
+            setIsSplit(false);
+        }} className={`rounded-md px-3 py-1 font-semibold ${entryType === "transfer" ? "bg-sky-600 text-white" : "text-slate-600"}`}>
+            Transfer
           </button>
         </div>
 
@@ -188,30 +245,48 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
         </div>
 
         <div className="md:col-span-3">
-          <div className="flex items-center justify-between">
-            <label className="text-xs font-medium text-slate-700">For What</label>
-            <button type="button" onClick={() => setShowNewCat((v) => !v)} className="text-[11px] font-semibold text-indigo-600 hover:underline">
-              {showNewCat ? "Cancel" : "+ New Category"}
-            </button>
-          </div>
-          {showNewCat ? (<div className="mt-1 flex gap-1">
-              <input type="text" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="Category name" className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"/>
-              <button type="button" onClick={handleCreateCategory} className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white">
-                Add
-              </button>
-            </div>) : (<div className="mt-1 space-y-1">
-              {categories.length > 8 && (<input type="text" value={categorySearch} onChange={(e) => setCategorySearch(e.target.value)} placeholder="Filter category..." className="w-full rounded border border-slate-200 px-2 py-0.5 text-[11px]"/>)}
-              <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
-                {filteredCategories.map((c) => (<option key={c.id} value={c.id}>
-                    {c.name}
+          {entryType === "transfer" ? (<>
+              <label className="block text-xs font-medium text-slate-700">
+                Destination Account
+              </label>
+              <select value={destAccountId} onChange={(e) => setDestAccountId(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                {accounts.map((acc) => (<option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.is_credit ? `Used: ${formatINR(acc.used_amount)}` : formatINR(acc.current_balance)})
                   </option>))}
               </select>
-            </div>)}
+            </>) : (<>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-slate-700">For What</label>
+                <button type="button" onClick={() => setShowNewCat((v) => !v)} className="text-[11px] font-semibold text-indigo-600 hover:underline">
+                  {showNewCat ? "Cancel" : "+ New Category"}
+                </button>
+              </div>
+              {showNewCat ? (<div className="mt-1 flex gap-1">
+                  <input type="text" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} placeholder="Category name" className="flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"/>
+                  <button type="button" onClick={handleCreateCategory} className="rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white">
+                    Add
+                  </button>
+                </div>) : (<div className="mt-1 space-y-1">
+                  {categories.length > 8 && (<input type="text" value={categorySearch} onChange={(e) => setCategorySearch(e.target.value)} placeholder="Filter category..." className="w-full rounded border border-slate-200 px-2 py-0.5 text-[11px]"/>)}
+                  <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+                    {filteredCategories.map((c) => (<option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>))}
+                  </select>
+                </div>)}
+            </>)}
         </div>
 
         <div className="md:col-span-2">
-          <label className="block text-xs font-medium text-slate-700">Account</label>
-          <select value={paymentWay} onChange={(e) => setPaymentWay(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs">
+          <div className="flex items-center justify-between">
+            <label className="block text-xs font-medium text-slate-700">
+              {entryType === "transfer" ? "From Account" : "Account"}
+            </label>
+            {entryType === "expense" && accounts.length >= 2 && (<button type="button" onClick={() => setIsSplit((v) => !v)} className="text-[11px] font-semibold text-indigo-600 hover:underline">
+                {isSplit ? "Single" : "Split"}
+              </button>)}
+          </div>
+          <select disabled={isSplit} value={paymentWay} onChange={(e) => setPaymentWay(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs disabled:bg-slate-100">
             {liquidAccounts.length > 0 && (<optgroup label="Bank / Wallet / Gift Card">
                 {liquidAccounts.map((acc) => (<option key={acc.id} value={acc.name}>
                     {acc.name} ({formatINR(acc.current_balance)})
@@ -235,6 +310,31 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
           <input type="text" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional..." className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"/>
         </div>
       </div>
+
+      {isSplit && entryType === "expense" && (<div className="grid grid-cols-1 sm:grid-cols-4 gap-2 rounded-lg border border-purple-200 bg-purple-50/50 p-2.5 text-xs">
+          <div>
+            <label className="block text-[11px] font-medium text-purple-900">Primary Account</label>
+            <select value={splitAccount1Id} onChange={(e) => setSplitAccount1Id(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs">
+              {accounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-purple-900">Primary Amount (₹)</label>
+            <input type="number" step="0.01" min="0.01" value={splitAmount1} onChange={(e) => setSplitAmount1(e.target.value)} placeholder="e.g. 144.71" className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"/>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-purple-900">Secondary Account</label>
+            <select value={splitAccount2Id} onChange={(e) => setSplitAccount2Id(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs">
+              {accounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-medium text-purple-900">Remainder (₹)</label>
+            <div className="mt-0.5 rounded border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-800">
+              {formatINR(Math.max(0, (Number(amount) || 0) - (Number(splitAmount1) || 0)))}
+            </div>
+          </div>
+        </div>)}
 
       <div className="flex flex-wrap justify-end gap-2">
         <button type="button" disabled={saving} onClick={() => submitEntry(true)} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50">

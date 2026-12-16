@@ -49,6 +49,7 @@ export default function DailyGroupedList({ transactions, dailyTotals, creditAcco
             <ul className="divide-y divide-slate-100">
               {items.map((tx) => {
                     const isIncome = tx.entry_type === "income";
+                    const isTransfer = tx.entry_type === "transfer";
                     const isCredit = creditSet.has(tx.payment_way);
                     return (<li key={tx.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 hover:bg-slate-50/70">
                     <div className="space-y-0.5">
@@ -62,7 +63,13 @@ export default function DailyGroupedList({ transactions, dailyTotals, creditAcco
                         {isIncome && (<span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
                             Inflow
                           </span>)}
-                        {isCredit && (<span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
+                        {isTransfer && (<span className="rounded-full bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
+                            Transfer → {tx.destination_account_name}
+                          </span>)}
+                        {tx.splits?.length > 0 && (<span className="rounded-full bg-purple-50 px-2 py-0.5 text-xs font-medium text-purple-700">
+                            Split ({tx.splits.length})
+                          </span>)}
+                        {isCredit && !isTransfer && (<span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
                             Credit
                           </span>)}
                         {tx.emi_plan_id && (<span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
@@ -73,8 +80,8 @@ export default function DailyGroupedList({ transactions, dailyTotals, creditAcco
                     </div>
 
                     <div className="flex items-center justify-between sm:justify-end gap-4">
-                      <span className={`text-sm font-semibold ${isIncome ? "text-emerald-600" : "text-slate-900"}`}>
-                        {isIncome ? "+" : "-"}
+                      <span className={`text-sm font-semibold ${isIncome ? "text-emerald-600" : isTransfer ? "text-sky-700" : "text-slate-900"}`}>
+                        {isIncome ? "+" : isTransfer ? "⇄ " : "-"}
                         {formatINR(tx.amount)}
                       </span>
                       <div className="flex items-center gap-2 text-xs">

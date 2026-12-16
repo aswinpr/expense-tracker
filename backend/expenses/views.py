@@ -18,6 +18,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .analytics import build_analytics_payload
 from .emi import generate_emi_schedule
 from .filters import TransactionFilter
+from .importer import commit_workbook_import, parse_statement_workbook
 from .models import (
     CREDIT_ACCOUNT_CATEGORIES,
     CREDIT_PAYMENT_WAYS,
@@ -30,6 +31,7 @@ from .models import (
     EntryType,
     PaymentAccount,
     Transaction,
+    TransactionSplit,
     UserCategory,
     UserPaymentWay,
     ensure_default_accounts_for_user,
@@ -306,6 +308,43 @@ def _annotated_accounts_queryset(user):
         .annotate(total=Sum("principal_component"))
         .values("total")[:1]
     )
+    splits_out_sq = (
+        TransactionSplit.objects.filter(
+            account_id=OuterRef("pk"),
+            transaction__entry_type=EntryType.EXPENSE,
+            transaction__emi_plan__isnull=True,
+        )
+        .values("account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    splits_in_sq = (
+        TransactionSplit.objects.filter(
+            account_id=OuterRef("pk"),
+            transaction__entry_type=EntryType.INCOME,
+        )
+        .values("account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    transfers_out_sq = (
+        Transaction.objects.filter(
+            account_id=OuterRef("pk"),
+            entry_type=EntryType.TRANSFER,
+        )
+        .values("account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
+    transfers_in_sq = (
+        Transaction.objects.filter(
+            destination_account_id=OuterRef("pk"),
+            entry_type=EntryType.TRANSFER,
+        )
+        .values("destination_account_id")
+        .annotate(total=Sum("amount"))
+        .values("total")[:1]
+    )
     return (
         PaymentAccount.objects.filter(user=user)
         .annotate(
@@ -322,6 +361,18 @@ def _annotated_accounts_queryset(user):
             ),
             agg_emi_principal_paid=Coalesce(
                 Subquery(emi_principal_paid_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_splits_out=Coalesce(
+                Subquery(splits_out_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_splits_in=Coalesce(
+                Subquery(splits_in_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_transfers_out=Coalesce(
+                Subquery(transfers_out_sq, output_field=DECIMAL_OUT), ZERO
+            ),
+            agg_transfers_in=Coalesce(
+                Subquery(transfers_in_sq, output_field=DECIMAL_OUT), ZERO
             ),
         )
         .order_by("-is_default", "id")
@@ -430,7 +481,8 @@ class TransactionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         return (
             Transaction.objects.filter(user=self.request.user)
-            .select_related("category", "emi_plan")
+            .select_related("category", "destination_account", "emi_plan")
+            .prefetch_related("splits", "splits__account")
             .order_by("-transaction_date", "-created_at")
         )
 
@@ -630,12 +682,17 @@ class TransactionViewSet(viewsets.ModelViewSet):
             ["Date", "Amount (INR)", "For What", "Payment Way", "Flow Type", "Note"]
         )
         for tx in qs:
-            flow_label = "Inflow" if tx.entry_type == EntryType.INCOME else "Outflow"
+            if tx.entry_type == EntryType.INCOME:
+                flow_label = "Inflow"
+            elif tx.entry_type == EntryType.TRANSFER:
+                flow_label = "Transfer"
+            else:
+                flow_label = "Outflow"
             writer.writerow(
                 [
                     tx.transaction_date.isoformat(),
                     _fmt_dec(tx.amount),
-                    tx.category.name,
+                    tx.category.name if tx.category else "Transfer",
                     tx.payment_way,
                     flow_label,
                     tx.notes,
@@ -788,3 +845,38 @@ class EMIPayInstallmentView(APIView):
             "installments", "installments__paid_from_account"
         ).get(pk=plan.pk)
         return Response(EMIPlanSerializer(plan).data, status=status.HTTP_200_OK)
+
+
+class WorkbookPreviewView(APIView):
+    """Parses uploaded .xlsx/.csv statement workbook and returns deduplicated preview rows."""
+
+    def post(self, request):
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response(
+                {"detail": "Please upload an .xlsx or .csv file."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            preview = parse_statement_workbook(upload, upload.name, request.user)
+        except Exception as exc:
+            return Response(
+                {"detail": f"Could not parse workbook: {exc}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(preview, status=status.HTTP_200_OK)
+
+
+class WorkbookCommitView(APIView):
+    """Commits reviewed workbook rows and EMI plans idempotently."""
+
+    def post(self, request):
+        rows = request.data.get("rows")
+        if not isinstance(rows, list):
+            return Response(
+                {"detail": "'rows' list is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        emi_plans = request.data.get("emi_plans") or []
+        result = commit_workbook_import(request.user, rows, emi_plans)
+        return Response(result, status=status.HTTP_201_CREATED)

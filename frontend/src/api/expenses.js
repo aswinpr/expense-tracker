@@ -72,6 +72,18 @@ export async function payEmiInstallment(emiId, payload) {
     const res = await apiClient.post(`/emis/${emiId}/pay-installment/`, payload);
     return res.data;
 }
+export async function previewWorkbookImport(file) {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await apiClient.post("/import/workbook/preview/", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+    });
+    return res.data;
+}
+export async function commitWorkbookImport(payload) {
+    const res = await apiClient.post("/import/workbook/commit/", payload);
+    return res.data;
+}
 export async function fetchTransactions(filters = {}) {
     const res = await apiClient.get("/transactions/", {
         params: buildQueryParams(filters),

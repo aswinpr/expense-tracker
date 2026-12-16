@@ -19,6 +19,7 @@ from .models import (
     EntryType,
     PaymentAccount,
     Transaction,
+    TransactionSplit,
     UserCategory,
     UserPaymentWay,
     resolve_account_for_payment_way,
@@ -142,20 +143,47 @@ class UserPaymentWaySerializer(serializers.ModelSerializer):
         )
 
 
-class TransactionSerializer(serializers.ModelSerializer):
-    """Validates and serializes personal expense/inflow transactions with exact Decimal(12, 2)."""
+class TransactionSplitSerializer(serializers.ModelSerializer):
+    """Serializes a single split-payment leg on a Transaction."""
 
-    category_name = serializers.CharField(source="category.name", read_only=True)
+    account_name = serializers.CharField(source="account.name", read_only=True)
+
+    class Meta:
+        model = TransactionSplit
+        fields = ("id", "account", "account_name", "amount")
+        read_only_fields = ("id", "account_name")
+
+
+class TransactionSerializer(serializers.ModelSerializer):
+    """Validates and serializes personal expense/inflow/transfer transactions with exact Decimal(12, 2)."""
+
+    category = serializers.PrimaryKeyRelatedField(
+        queryset=UserCategory.objects.all(), required=False, allow_null=True
+    )
+    category_name = serializers.SerializerMethodField()
     amount = serializers.DecimalField(
         max_digits=12,
         decimal_places=2,
         min_value=Decimal("0.01"),
     )
-    payment_way = serializers.CharField(max_length=50)
+    payment_way = serializers.CharField(max_length=50, required=False, allow_blank=True)
+    source_account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.all(),
+        required=False,
+        allow_null=True,
+        write_only=True,
+    )
+    destination_account = serializers.PrimaryKeyRelatedField(
+        queryset=PaymentAccount.objects.all(), required=False, allow_null=True
+    )
+    destination_account_name = serializers.CharField(
+        source="destination_account.name", read_only=True, default=None
+    )
     entry_type = serializers.ChoiceField(
         choices=EntryType.choices, required=False
     )
     emi_plan_id = serializers.SerializerMethodField()
+    splits = TransactionSplitSerializer(many=True, required=False)
 
     class Meta:
         model = Transaction
@@ -167,13 +195,32 @@ class TransactionSerializer(serializers.ModelSerializer):
             "category_name",
             "payment_way",
             "account",
+            "source_account",
+            "destination_account",
+            "destination_account_name",
+            "external_ref",
             "entry_type",
             "emi_plan_id",
+            "splits",
             "notes",
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "account", "emi_plan_id", "created_at", "updated_at")
+        read_only_fields = (
+            "id",
+            "account",
+            "destination_account_name",
+            "emi_plan_id",
+            "created_at",
+            "updated_at",
+        )
+
+    def get_category_name(self, obj) -> str:
+        if obj.category is not None:
+            return obj.category.name
+        if obj.entry_type == EntryType.TRANSFER:
+            return "Transfer"
+        return ""
 
     def get_emi_plan_id(self, obj):
         try:
@@ -182,9 +229,9 @@ class TransactionSerializer(serializers.ModelSerializer):
             return None
 
     def validate_payment_way(self, value: str) -> str:
-        trimmed = value.strip()
+        trimmed = (value or "").strip()
         if not trimmed:
-            raise serializers.ValidationError("Payment way cannot be empty.")
+            return ""
         if len(trimmed) > 50:
             raise serializers.ValidationError(
                 "Payment way cannot exceed 50 characters."
@@ -227,7 +274,9 @@ class TransactionSerializer(serializers.ModelSerializer):
             return custom.default_entry_type
         return EntryType.EXPENSE
 
-    def validate_category(self, category: UserCategory) -> UserCategory:
+    def validate_category(self, category: UserCategory | None):
+        if category is None:
+            return None
         request = self.context.get("request")
         user = getattr(request, "user", None)
         if not category.is_default and category.user_id != getattr(user, "id", None):
@@ -236,24 +285,156 @@ class TransactionSerializer(serializers.ModelSerializer):
             )
         return category
 
+    def validate(self, attrs):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        user_id = getattr(user, "id", None)
+
+        entry_type = attrs.get(
+            "entry_type", getattr(self.instance, "entry_type", None)
+        )
+        splits = attrs.get("splits")
+
+        if entry_type == EntryType.TRANSFER:
+            src = attrs.get("source_account")
+            if src is None and attrs.get("payment_way"):
+                src = resolve_account_for_payment_way(user_id, attrs["payment_way"])
+            if src is None and self.instance is not None:
+                src = self.instance.account
+            dst = attrs.get(
+                "destination_account",
+                getattr(self.instance, "destination_account", None),
+            )
+            if src is None or src.user_id != user_id:
+                raise serializers.ValidationError(
+                    {"source_account": "A valid source account is required for transfers."}
+                )
+            if dst is None or dst.user_id != user_id:
+                raise serializers.ValidationError(
+                    {"destination_account": "A valid destination account is required for transfers."}
+                )
+            if src.id == dst.id:
+                raise serializers.ValidationError(
+                    {"destination_account": "Source and destination accounts cannot be the same."}
+                )
+            attrs["_resolved_source_account"] = src
+            attrs["destination_account"] = dst
+            attrs["payment_way"] = src.name
+            return attrs
+
+        # Standard expense/income or split payment
+        cat = attrs.get("category", getattr(self.instance, "category", None))
+        if cat is None:
+            raise serializers.ValidationError(
+                {"category": "Please select a category."}
+            )
+
+        if splits:
+            seen_ids = set()
+            total_split = Decimal("0.00")
+            for item in splits:
+                acc = item["account"]
+                if acc.user_id != user_id:
+                    raise serializers.ValidationError(
+                        {"splits": "All split accounts must belong to your account."}
+                    )
+                if acc.id in seen_ids:
+                    raise serializers.ValidationError(
+                        {"splits": "Cannot use the same account twice in a split payment."}
+                    )
+                seen_ids.add(acc.id)
+                total_split += item["amount"]
+            tx_amount = attrs.get("amount", getattr(self.instance, "amount", None))
+            if tx_amount is not None and total_split != tx_amount:
+                raise serializers.ValidationError(
+                    {
+                        "splits": f"Split amounts ({total_split:.2f}) must equal transaction amount ({tx_amount:.2f})."
+                    }
+                )
+            joined = " + ".join(s["account"].name for s in splits)
+            attrs["payment_way"] = joined[:50] if len(joined) <= 50 else "Split Payment"
+        else:
+            pw = attrs.get("payment_way", getattr(self.instance, "payment_way", ""))
+            if not pw:
+                raise serializers.ValidationError(
+                    {"payment_way": "Payment way is required."}
+                )
+
+        return attrs
+
     def create(self, validated_data):
         user = self.context["request"].user
+        splits_data = validated_data.pop("splits", None)
+        validated_data.pop("source_account", None)
+        resolved_src = validated_data.pop("_resolved_source_account", None)
+
         validated_data["user"] = user
+        if validated_data.get("entry_type") == EntryType.TRANSFER:
+            validated_data["account"] = resolved_src
+            return super().create(validated_data)
+
         if "entry_type" not in validated_data:
             validated_data["entry_type"] = self._resolve_entry_type(
                 validated_data["payment_way"], user
             )
+
+        if splits_data:
+            tx = Transaction(**validated_data)
+            tx._skip_auto_account = True
+            tx.account = None
+            tx.save()
+            TransactionSplit.objects.bulk_create(
+                [
+                    TransactionSplit(
+                        transaction=tx,
+                        account=item["account"],
+                        amount=item["amount"],
+                    )
+                    for item in splits_data
+                ]
+            )
+            return tx
+
         validated_data["account"] = resolve_account_for_payment_way(
             user.id, validated_data["payment_way"]
         )
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
+        splits_data = validated_data.pop("splits", None)
+        validated_data.pop("source_account", None)
+        resolved_src = validated_data.pop("_resolved_source_account", None)
+
+        if validated_data.get("entry_type", instance.entry_type) == EntryType.TRANSFER:
+            if resolved_src is not None:
+                validated_data["account"] = resolved_src
+            return super().update(instance, validated_data)
+
         payment_way = validated_data.get("payment_way", instance.payment_way)
-        if "entry_type" not in validated_data:
+        if "entry_type" not in validated_data and not splits_data:
             validated_data["entry_type"] = self._resolve_entry_type(
                 payment_way, instance.user
             )
+
+        if splits_data is not None:
+            for attr, val in validated_data.items():
+                setattr(instance, attr, val)
+            instance._skip_auto_account = True
+            instance.account = None
+            instance.save()
+            instance.splits.all().delete()
+            TransactionSplit.objects.bulk_create(
+                [
+                    TransactionSplit(
+                        transaction=instance,
+                        account=item["account"],
+                        amount=item["amount"],
+                    )
+                    for item in splits_data
+                ]
+            )
+            return instance
+
         if "payment_way" in validated_data:
             validated_data["account"] = resolve_account_for_payment_way(
                 instance.user_id, payment_way
@@ -364,7 +545,11 @@ class PaymentAccountSerializer(serializers.ModelSerializer):
         balance = (
             obj.opening_balance
             + self._agg(obj, "agg_inflows")
+            + self._agg(obj, "agg_splits_in")
+            + self._agg(obj, "agg_transfers_in")
             - self._agg(obj, "agg_outflows")
+            - self._agg(obj, "agg_splits_out")
+            - self._agg(obj, "agg_transfers_out")
             - self._agg(obj, "agg_repayments_paid")
             - self._agg(obj, "agg_emi_principal_paid")
         )
@@ -372,9 +557,13 @@ class PaymentAccountSerializer(serializers.ModelSerializer):
 
     def _calc_used(self, obj) -> Decimal:
         unbilled_regular = (
-            self._agg(obj, "agg_outflows")
-            - self._agg(obj, "agg_inflows")
-            - self._agg(obj, "agg_repayments_received")
+            (self._agg(obj, "agg_outflows") + self._agg(obj, "agg_splits_out"))
+            - (
+                self._agg(obj, "agg_inflows")
+                + self._agg(obj, "agg_splits_in")
+                + self._agg(obj, "agg_repayments_received")
+                + self._agg(obj, "agg_transfers_in")
+            )
         )
         remaining_emi = self._agg(obj, "agg_emi_principal")
         return unbilled_regular + remaining_emi

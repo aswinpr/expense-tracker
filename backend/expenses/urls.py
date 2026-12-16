@@ -15,6 +15,8 @@ from .views import (
     RefreshView,
     RegisterView,
     TransactionViewSet,
+    WorkbookCommitView,
+    WorkbookPreviewView,
 )
 
 router = DefaultRouter()
@@ -33,5 +35,7 @@ urlpatterns = [
     path("accounts/<int:pk>/repay/", BillRepaymentCreateView.as_view(), name="account-repay"),
     path("emis/", EMIListCreateView.as_view(), name="emi-list"),
     path("emis/<int:pk>/pay-installment/", EMIPayInstallmentView.as_view(), name="emi-pay-installment"),
+    path("import/workbook/preview/", WorkbookPreviewView.as_view(), name="import-workbook-preview"),
+    path("import/workbook/commit/", WorkbookCommitView.as_view(), name="import-workbook-commit"),
     path("", include(router.urls)),
 ]

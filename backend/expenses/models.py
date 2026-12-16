@@ -71,6 +71,7 @@ LEGACY_ACCOUNT_ALIASES = {
 class EntryType(models.TextChoices):
     EXPENSE = "expense", "Expense"
     INCOME = "income", "Income"
+    TRANSFER = "transfer", "Transfer"
 
 
 class UserCategory(models.Model):
@@ -618,6 +619,8 @@ class Transaction(models.Model):
     category = models.ForeignKey(
         UserCategory,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="transactions",
     )
     payment_way = models.CharField(max_length=50)
@@ -627,6 +630,16 @@ class Transaction(models.Model):
         null=True,
         blank=True,
         related_name="transactions",
+    )
+    destination_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="incoming_transfers",
+    )
+    external_ref = models.CharField(
+        max_length=128, null=True, blank=True, db_index=True
     )
     entry_type = models.CharField(
         max_length=16,
@@ -645,9 +658,18 @@ class Transaction(models.Model):
                 name="tx_user_date_pay_cat_idx",
             ),
         ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "external_ref"],
+                condition=Q(external_ref__isnull=False),
+                name="uniq_tx_user_external_ref",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
-        if self.payment_way in INFLOW_PAYMENT_WAYS:
+        if self.entry_type == EntryType.TRANSFER:
+            pass
+        elif self.payment_way in INFLOW_PAYMENT_WAYS:
             self.entry_type = EntryType.INCOME
         elif self.user_id:
             custom_pw = UserPaymentWay.objects.filter(
@@ -657,7 +679,7 @@ class Transaction(models.Model):
                 self.entry_type = custom_pw.default_entry_type
             elif self.entry_type not in (EntryType.EXPENSE, EntryType.INCOME):
                 self.entry_type = EntryType.EXPENSE
-        if self.user_id and self.account_id is None and self.payment_way:
+        if self.user_id and self.account_id is None and self.payment_way and not getattr(self, "_skip_auto_account", False):
             matched_account = resolve_account_for_payment_way(
                 self.user_id, self.payment_way
             )
@@ -667,3 +689,29 @@ class Transaction(models.Model):
 
     def __str__(self) -> str:
         return f"{self.transaction_date} | ₹{self.amount} | {self.payment_way}"
+
+
+class TransactionSplit(models.Model):
+    """Per-account allocation when a single transaction is split across multiple accounts."""
+
+    transaction = models.ForeignKey(
+        Transaction,
+        on_delete=models.CASCADE,
+        related_name="splits",
+    )
+    account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.CASCADE,
+        related_name="transaction_splits",
+    )
+    amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self) -> str:
+        return f"{self.account.name}: ₹{self.amount}"

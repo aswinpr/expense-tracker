@@ -84,7 +84,11 @@ class TransactionFilter(django_filters.FilterSet):
         ids = _parse_int_csv(value, "account")
         if not ids:
             return queryset
-        return queryset.filter(account_id__in=ids)
+        return queryset.filter(
+            Q(account_id__in=ids)
+            | Q(destination_account_id__in=ids)
+            | Q(splits__account_id__in=ids)
+        ).distinct()
 
     def filter_payment_ways(self, queryset, name, value):
         ways = [part.strip() for part in value.split(",") if part.strip()]
@@ -104,7 +108,7 @@ class TransactionFilter(django_filters.FilterSet):
             return queryset
         if val == "emi":
             return queryset.filter(emi_plan__isnull=False)
-        if val in (EntryType.EXPENSE, EntryType.INCOME):
+        if val in (EntryType.EXPENSE, EntryType.INCOME, EntryType.TRANSFER):
             return queryset.filter(entry_type=val)
         return queryset
 

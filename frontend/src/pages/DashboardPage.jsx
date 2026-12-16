@@ -8,6 +8,7 @@ import BillRepaymentModal from "../components/BillRepaymentModal";
 import ConvertToEmiModal from "../components/ConvertToEmiModal";
 import PayEmiModal from "../components/PayEmiModal";
 import DailyGroupedList from "../components/DailyGroupedList";
+import ImportStatementModal from "../components/ImportStatementModal";
 import MultiFilterBar from "../components/MultiFilterBar";
 import QuickEntryBar from "../components/QuickEntryBar";
 import SummaryCards from "../components/SummaryCards";
@@ -61,6 +62,7 @@ export default function DashboardPage() {
     const [convertingTx, setConvertingTx] = useState(null);
     const [payingEmiPlan, setPayingEmiPlan] = useState(null);
     const [payingInstallment, setPayingInstallment] = useState(null);
+    const [isImportOpen, setIsImportOpen] = useState(false);
     const creditAccountNames = useMemo(() => new Set((accountsData?.accounts || []).filter((a) => a.is_credit).map((a) => a.name)), [accountsData]);
     const hasActiveFilters = useMemo(() => Object.values(filters).some((v) => Boolean(v)), [filters]);
     const availableYears = useMemo(() => {
@@ -182,6 +184,9 @@ export default function DashboardPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => setIsImportOpen(true)} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
+              Import Statement
+            </button>
             <button type="button" onClick={handleExportFiltered} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
               Export Filtered CSV
             </button>
@@ -280,6 +285,12 @@ export default function DashboardPage() {
             loadEmis();
             loadAccounts();
             loadLedger();
+        }}/>
+
+      <ImportStatementModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} onCommitted={() => {
+            loadLedger();
+            loadAccounts();
+            loadEmis();
         }}/>
     </div>);
 }

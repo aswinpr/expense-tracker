@@ -73,6 +73,7 @@ def _compute_period_days(qs, query_params) -> int:
 
 
 def build_analytics_payload(qs, query_params, user=None) -> dict:
+    qs = qs.exclude(entry_type=EntryType.TRANSFER)
     """Build single-response analytics payload using conditional SQL aggregations."""
     overall = qs.aggregate(
         total_inflows=Coalesce(
