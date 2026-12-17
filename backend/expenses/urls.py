@@ -9,6 +9,7 @@ from .views import (
     HealthView,
     LoginView,
     MeView,
+    MerchantTagRuleViewSet,
     PaymentAccountDetailView,
     PaymentAccountListCreateView,
     PaymentWayView,
@@ -22,6 +23,7 @@ from .views import (
 router = DefaultRouter()
 router.register("categories", CategoryViewSet, basename="category")
 router.register("transactions", TransactionViewSet, basename="transaction")
+router.register("merchant-rules", MerchantTagRuleViewSet, basename="merchant-rule")
 
 urlpatterns = [
     path("health/", HealthView.as_view(), name="health"),

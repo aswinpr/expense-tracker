@@ -19,6 +19,7 @@ from .models import (
     TransactionSplit,
     UserCategory,
     ensure_default_accounts_for_user,
+    find_matching_merchant_rule,
 )
 
 ZERO = Decimal("0.00")
@@ -395,6 +396,16 @@ def parse_statement_workbook(file_obj, filename: str, user) -> dict:
         )
     )
     for row in all_rows:
+        if row.get("entry_type") != EntryType.TRANSFER:
+            rule = find_matching_merchant_rule(user, row.get("description", ""))
+            if rule is not None:
+                if rule.clean_merchant_name:
+                    row["merchant_tag"] = rule.clean_merchant_name
+                if rule.category is not None:
+                    row["category_name"] = rule.category.name
+                if rule.default_account is not None and not row.get("splits"):
+                    row["payment_way"] = rule.default_account.name
+                    row["source_account"] = rule.default_account.name
         if row["external_ref"] in existing_refs:
             row["already_imported"] = True
             row["skip"] = True
@@ -476,6 +487,11 @@ def commit_workbook_import(user, rows: list[dict], emi_plans: list[dict] | None 
             else:
                 cat_name = str(row.get("category_name") or "Other").strip().lower()
                 cat = cats_by_lower.get(cat_name) or default_other
+                merchant_tag = row.get("merchant_tag") or None
+                if not merchant_tag:
+                    rule = find_matching_merchant_rule(user, desc)
+                    if rule is not None and rule.clean_merchant_name:
+                        merchant_tag = rule.clean_merchant_name
                 splits = row.get("splits") or []
                 if splits:
                     tx = Transaction(
@@ -485,6 +501,7 @@ def commit_workbook_import(user, rows: list[dict], emi_plans: list[dict] | None 
                         category=cat,
                         payment_way=str(row.get("payment_way") or "Split Payment")[:50],
                         external_ref=ext_ref,
+                        merchant_tag=merchant_tag,
                         entry_type=entry_type,
                         notes=desc,
                     )
@@ -512,6 +529,7 @@ def commit_workbook_import(user, rows: list[dict], emi_plans: list[dict] | None 
                         payment_way=pw,
                         account=acc,
                         external_ref=ext_ref,
+                        merchant_tag=merchant_tag,
                         entry_type=entry_type,
                         notes=desc,
                     )

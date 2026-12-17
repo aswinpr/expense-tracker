@@ -84,6 +84,29 @@ export async function commitWorkbookImport(payload) {
     const res = await apiClient.post("/import/workbook/commit/", payload);
     return res.data;
 }
+export async function bulkUpdateTransactions(payload) {
+    const res = await apiClient.post("/transactions/bulk-update/", payload);
+    return res.data;
+}
+export async function bulkDeleteTransactions(payload) {
+    const res = await apiClient.post("/transactions/bulk-delete/", payload);
+    return res.data;
+}
+export async function fetchMerchantRules() {
+    const res = await apiClient.get("/merchant-rules/");
+    return res.data;
+}
+export async function createMerchantRule(payload) {
+    const res = await apiClient.post("/merchant-rules/", payload);
+    return res.data;
+}
+export async function updateMerchantRule(id, payload) {
+    const res = await apiClient.patch(`/merchant-rules/${id}/`, payload);
+    return res.data;
+}
+export async function deleteMerchantRule(id) {
+    await apiClient.delete(`/merchant-rules/${id}/`);
+}
 export async function fetchTransactions(filters = {}) {
     const res = await apiClient.get("/transactions/", {
         params: buildQueryParams(filters),

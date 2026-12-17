@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { deleteTransaction, downloadTransactionsCsv, fetchAccounts, fetchCategories, fetchEmis, fetchPaymentWays, fetchSummary, fetchTransactions, PAYMENT_WAYS, } from "../api/expenses";
+import { bulkDeleteTransactions, deleteTransaction, downloadTransactionsCsv, fetchAccounts, fetchCategories, fetchEmis, fetchMerchantRules, fetchPaymentWays, fetchSummary, fetchTransactions, PAYMENT_WAYS, } from "../api/expenses";
 import AccountBalanceModal from "../components/AccountBalanceModal";
 import AccountsOverview from "../components/AccountsOverview";
 import ActiveEmis from "../components/ActiveEmis";
 import AddAccountModal from "../components/AddAccountModal";
 import BillRepaymentModal from "../components/BillRepaymentModal";
+import BulkActionBar from "../components/BulkActionBar";
+import BulkTagModal from "../components/BulkTagModal";
 import ConvertToEmiModal from "../components/ConvertToEmiModal";
 import PayEmiModal from "../components/PayEmiModal";
 import DailyGroupedList from "../components/DailyGroupedList";
 import ImportStatementModal from "../components/ImportStatementModal";
+import MerchantRulesDrawer from "../components/MerchantRulesDrawer";
 import MultiFilterBar from "../components/MultiFilterBar";
 import QuickEntryBar from "../components/QuickEntryBar";
 import SummaryCards from "../components/SummaryCards";
@@ -63,6 +66,11 @@ export default function DashboardPage() {
     const [payingEmiPlan, setPayingEmiPlan] = useState(null);
     const [payingInstallment, setPayingInstallment] = useState(null);
     const [isImportOpen, setIsImportOpen] = useState(false);
+    const [selectedIds, setSelectedIds] = useState(new Set());
+    const [selectAllMatching, setSelectAllMatching] = useState(false);
+    const [isBulkTagOpen, setIsBulkTagOpen] = useState(false);
+    const [merchantRules, setMerchantRules] = useState([]);
+    const [isRulesDrawerOpen, setIsRulesDrawerOpen] = useState(false);
     const creditAccountNames = useMemo(() => new Set((accountsData?.accounts || []).filter((a) => a.is_credit).map((a) => a.name)), [accountsData]);
     const hasActiveFilters = useMemo(() => Object.values(filters).some((v) => Boolean(v)), [filters]);
     const availableYears = useMemo(() => {
@@ -107,6 +115,15 @@ export default function DashboardPage() {
             // Keep existing EMIs state if transient error occurs
         }
     }, []);
+    const loadMerchantRules = useCallback(async () => {
+        try {
+            const data = await fetchMerchantRules();
+            setMerchantRules(Array.isArray(data) ? data : data?.results || []);
+        }
+        catch {
+            // Keep existing rules state
+        }
+    }, []);
     const loadLedger = useCallback(async () => {
         setError(null);
         if (filters.start_date &&
@@ -143,7 +160,8 @@ export default function DashboardPage() {
         loadPaymentWays();
         loadAccounts();
         loadEmis();
-    }, [loadCategories, loadPaymentWays, loadAccounts, loadEmis]);
+        loadMerchantRules();
+    }, [loadCategories, loadPaymentWays, loadAccounts, loadEmis, loadMerchantRules]);
     useEffect(() => {
         const params = new URLSearchParams();
         FILTER_URL_KEYS.forEach((key) => {
@@ -184,6 +202,9 @@ export default function DashboardPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => setIsRulesDrawerOpen(true)} className="rounded-lg border border-teal-300 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100">
+              Auto-Tag Rules
+            </button>
             <button type="button" onClick={() => setIsImportOpen(true)} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
               Import Statement
             </button>
@@ -247,7 +268,21 @@ export default function DashboardPage() {
 
             {loading ? (<div className="rounded-xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-500">
                 Loading transactions...
-              </div>) : (<DailyGroupedList transactions={transactions} dailyTotals={summary?.daily_totals || []} creditAccountNames={creditAccountNames} onEdit={(tx) => {
+              </div>) : (<DailyGroupedList transactions={transactions} dailyTotals={summary?.daily_totals || []} creditAccountNames={creditAccountNames} selectedIds={selectedIds} selectAllMatching={selectAllMatching} filteredCount={filteredTotals?.count || transactions.length} onToggleSelect={(id) => {
+                    setSelectAllMatching(false);
+                    setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(id))
+                            next.delete(id);
+                        else
+                            next.add(id);
+                        return next;
+                    });
+                }} onToggleSelectAllOnPage={() => {
+                    setSelectAllMatching(false);
+                    const allSelected = transactions.length > 0 && transactions.every((tx) => selectedIds.has(tx.id));
+                    setSelectedIds(allSelected ? new Set() : new Set(transactions.map((tx) => tx.id)));
+                }} onToggleSelectAllMatching={() => setSelectAllMatching((v) => !v)} onEdit={(tx) => {
                     setEditingTx(tx);
                     setIsFormOpen(true);
                 }} onDelete={handleDelete} onConvertToEmi={(tx) => setConvertingTx(tx)} onClearFilters={() => setFilters({})} hasActiveFilters={hasActiveFilters}/>)}
@@ -292,5 +327,33 @@ export default function DashboardPage() {
             loadAccounts();
             loadEmis();
         }}/>
+
+      <BulkActionBar selectedCount={selectedIds.size} selectAllMatching={selectAllMatching} filteredCount={filteredTotals?.count || transactions.length} onOpenBulkTag={() => setIsBulkTagOpen(true)} onBulkDelete={async () => {
+            const count = selectAllMatching ? (filteredTotals?.count || transactions.length) : selectedIds.size;
+            if (!window.confirm(`Delete ${count} selected transactions?`))
+                return;
+            await bulkDeleteTransactions({
+                transaction_ids: selectAllMatching ? [] : Array.from(selectedIds),
+                apply_to_filtered: selectAllMatching,
+                filters: selectAllMatching ? filters : {},
+            });
+            setSelectedIds(new Set());
+            setSelectAllMatching(false);
+            loadLedger();
+            loadAccounts();
+        }} onClearSelection={() => {
+            setSelectedIds(new Set());
+            setSelectAllMatching(false);
+        }}/>
+
+      <BulkTagModal isOpen={isBulkTagOpen} selectedIds={selectedIds} selectAllMatching={selectAllMatching} filters={filters} filteredCount={filteredTotals?.count || transactions.length} categories={categories} accounts={accountsData?.accounts || []} onClose={() => setIsBulkTagOpen(false)} onSaved={() => {
+            setSelectedIds(new Set());
+            setSelectAllMatching(false);
+            loadLedger();
+            loadAccounts();
+            loadMerchantRules();
+        }}/>
+
+      <MerchantRulesDrawer isOpen={isRulesDrawerOpen} rules={merchantRules} categories={categories} accounts={accountsData?.accounts || []} onClose={() => setIsRulesDrawerOpen(false)} onChanged={loadMerchantRules}/>
     </div>);
 }

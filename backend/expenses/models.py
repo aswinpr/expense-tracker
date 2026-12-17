@@ -4,7 +4,7 @@ from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
-from django.db.models.functions import Lower
+from django.db.models.functions import Length, Lower
 
 
 DEFAULT_CATEGORIES = [
@@ -641,6 +641,9 @@ class Transaction(models.Model):
     external_ref = models.CharField(
         max_length=128, null=True, blank=True, db_index=True
     )
+    merchant_tag = models.CharField(
+        max_length=100, null=True, blank=True, db_index=True
+    )
     entry_type = models.CharField(
         max_length=16,
         choices=EntryType.choices,
@@ -715,3 +718,61 @@ class TransactionSplit(models.Model):
 
     def __str__(self) -> str:
         return f"{self.account.name}: ₹{self.amount}"
+
+
+class MerchantTagRule(models.Model):
+    """User-scoped auto-tagging rule mapping a raw narration keyword to clean merchant/category/account."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="merchant_rules",
+    )
+    keyword = models.CharField(max_length=100)
+    clean_merchant_name = models.CharField(max_length=100, blank=True, default="")
+    category = models.ForeignKey(
+        UserCategory,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="merchant_rules",
+    )
+    default_account = models.ForeignKey(
+        PaymentAccount,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="merchant_rules",
+    )
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("keyword"),
+                "user",
+                name="uniq_merchant_rule_lower_keyword",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.keyword} -> {self.clean_merchant_name or (self.category.name if self.category else '')}"
+
+
+def find_matching_merchant_rule(user, text: str):
+    """Return the most specific active MerchantTagRule matching `text` (case-insensitive)."""
+    if not user or not getattr(user, "is_authenticated", True) or not text:
+        return None
+    low = text.lower()
+    rules = (
+        MerchantTagRule.objects.filter(user=user, is_active=True)
+        .select_related("category", "default_account")
+        .annotate(kw_len=Length("keyword"))
+        .order_by("-kw_len", "-created_at")
+    )
+    for rule in rules:
+        if rule.keyword.lower() in low:
+            return rule
+    return None

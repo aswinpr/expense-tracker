@@ -29,6 +29,7 @@ from .models import (
     EMIPlan,
     EMIStatus,
     EntryType,
+    MerchantTagRule,
     PaymentAccount,
     Transaction,
     TransactionSplit,
@@ -39,9 +40,12 @@ from .models import (
 )
 from .serializers import (
     BillRepaymentSerializer,
+    BulkDeleteSerializer,
+    BulkUpdateSerializer,
     ConvertToEMISerializer,
     CreateEMISerializer,
     EMIPlanSerializer,
+    MerchantTagRuleSerializer,
     PayInstallmentSerializer,
     PaymentAccountSerializer,
     RegisterSerializer,
@@ -515,6 +519,135 @@ class TransactionViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    def _resolve_bulk_queryset(self, request, transaction_ids, apply_to_filtered, filters):
+        base_qs = self.get_queryset()
+        if apply_to_filtered:
+            filterset = self.filterset_class(
+                filters or {},
+                queryset=base_qs,
+                request=request,
+            )
+            if not filterset.is_valid():
+                raise DRFValidationError(filterset.errors)
+            return filterset.qs
+        return base_qs.filter(id__in=transaction_ids or [])
+
+    @action(detail=False, methods=["post"], url_path="bulk-update")
+    def bulk_update(self, request):
+        serializer = BulkUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        if not data.get("apply_to_filtered") and not data.get("transaction_ids"):
+            return Response(
+                {"detail": "Select at least one transaction or apply_to_filtered."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        category = None
+        if data.get("category_id") is not None:
+            category = UserCategory.objects.filter(pk=data["category_id"]).first()
+            if category is None or (
+                not category.is_default and category.user_id != request.user.id
+            ):
+                return Response(
+                    {"detail": "Selected category is not available."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        account = None
+        if data.get("account_id") is not None:
+            account = PaymentAccount.objects.filter(
+                pk=data["account_id"], user=request.user
+            ).first()
+            if account is None:
+                return Response(
+                    {"detail": "Selected account is not available."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        qs = self._resolve_bulk_queryset(
+            request,
+            data.get("transaction_ids"),
+            data.get("apply_to_filtered"),
+            data.get("filters"),
+        )
+
+        merchant_tag = data.get("merchant_tag")
+        note_mode = data.get("note_mode", "")
+        note_text = (data.get("note_text") or "").strip()
+
+        updated_count = 0
+        with db_transaction.atomic():
+            for tx in qs:
+                changed = False
+                if category is not None and tx.entry_type != EntryType.TRANSFER:
+                    tx.category = category
+                    changed = True
+                if merchant_tag is not None:
+                    tx.merchant_tag = merchant_tag.strip() or None
+                    changed = True
+                if (
+                    account is not None
+                    and tx.entry_type != EntryType.TRANSFER
+                    and not tx.splits.exists()
+                ):
+                    tx.account = account
+                    tx.payment_way = account.name
+                    changed = True
+                if note_mode == "replace":
+                    tx.notes = note_text
+                    changed = True
+                elif note_mode == "append" and note_text:
+                    tx.notes = f"{tx.notes} | {note_text}" if tx.notes else note_text
+                    changed = True
+                if changed:
+                    tx.save()
+                    updated_count += 1
+
+            rule_saved = False
+            kw = (data.get("save_rule_keyword") or "").strip()
+            if kw:
+                MerchantTagRule.objects.update_or_create(
+                    user=request.user,
+                    keyword=kw,
+                    defaults={
+                        "clean_merchant_name": (merchant_tag or "").strip(),
+                        "category": category,
+                        "default_account": account,
+                        "is_active": True,
+                    },
+                )
+                rule_saved = True
+
+        return Response(
+            {"updated_count": updated_count, "rule_saved": rule_saved},
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=False, methods=["post"], url_path="bulk-delete")
+    def bulk_delete(self, request):
+        serializer = BulkDeleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        if not data.get("apply_to_filtered") and not data.get("transaction_ids"):
+            return Response(
+                {"detail": "Select at least one transaction or apply_to_filtered."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        qs = self._resolve_bulk_queryset(
+            request,
+            data.get("transaction_ids"),
+            data.get("apply_to_filtered"),
+            data.get("filters"),
+        )
+        with db_transaction.atomic():
+            deleted_count, _ = qs.delete()
+
+        return Response({"deleted_count": deleted_count}, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=["post"], url_path="convert-to-emi")
     def convert_to_emi(self, request, pk=None):
         tx = self.get_object()
@@ -880,3 +1013,20 @@ class WorkbookCommitView(APIView):
         emi_plans = request.data.get("emi_plans") or []
         result = commit_workbook_import(request.user, rows, emi_plans)
         return Response(result, status=status.HTTP_201_CREATED)
+
+
+class MerchantTagRuleViewSet(viewsets.ModelViewSet):
+    """CRUD for user-owned MerchantTagRule auto-tagging rules."""
+
+    serializer_class = MerchantTagRuleSerializer
+    pagination_class = None
+
+    def get_queryset(self):
+        return (
+            MerchantTagRule.objects.filter(user=self.request.user)
+            .select_related("category", "default_account")
+            .order_by("-created_at")
+        )
+
+    def perform_create(self, serializer):
+        serializer.save(user=self.request.user)

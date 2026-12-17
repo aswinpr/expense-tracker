@@ -118,6 +118,7 @@ class TransactionFilter(django_filters.FilterSet):
             return queryset
         return queryset.filter(
             Q(notes__icontains=term)
+            | Q(merchant_tag__icontains=term)
             | Q(category__name__icontains=term)
             | Q(payment_way__icontains=term)
         )

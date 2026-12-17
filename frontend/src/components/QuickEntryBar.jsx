@@ -142,6 +142,7 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
                     payment_way: paymentWay,
                     entry_type: entryType,
                     notes: notes.trim(),
+                    apply_auto_tag: true,
                 };
                 if (entryType === "expense" && isSplit) {
                     const a1 = Number(splitAmount1) || 0;

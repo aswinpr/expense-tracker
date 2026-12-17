@@ -17,11 +17,13 @@ from .models import (
     EMIPlan,
     EMIStatus,
     EntryType,
+    MerchantTagRule,
     PaymentAccount,
     Transaction,
     TransactionSplit,
     UserCategory,
     UserPaymentWay,
+    find_matching_merchant_rule,
     resolve_account_for_payment_way,
 )
 
@@ -182,6 +184,9 @@ class TransactionSerializer(serializers.ModelSerializer):
     entry_type = serializers.ChoiceField(
         choices=EntryType.choices, required=False
     )
+    apply_auto_tag = serializers.BooleanField(
+        required=False, default=False, write_only=True
+    )
     emi_plan_id = serializers.SerializerMethodField()
     splits = TransactionSplitSerializer(many=True, required=False)
 
@@ -199,7 +204,9 @@ class TransactionSerializer(serializers.ModelSerializer):
             "destination_account",
             "destination_account_name",
             "external_ref",
+            "merchant_tag",
             "entry_type",
+            "apply_auto_tag",
             "emi_plan_id",
             "splits",
             "notes",
@@ -367,11 +374,21 @@ class TransactionSerializer(serializers.ModelSerializer):
         splits_data = validated_data.pop("splits", None)
         validated_data.pop("source_account", None)
         resolved_src = validated_data.pop("_resolved_source_account", None)
+        apply_auto_tag = validated_data.pop("apply_auto_tag", False)
 
         validated_data["user"] = user
         if validated_data.get("entry_type") == EntryType.TRANSFER:
             validated_data["account"] = resolved_src
             return super().create(validated_data)
+
+        rule = find_matching_merchant_rule(user, validated_data.get("notes", ""))
+        if rule is not None:
+            if not validated_data.get("merchant_tag") and rule.clean_merchant_name:
+                validated_data["merchant_tag"] = rule.clean_merchant_name
+            if apply_auto_tag and rule.category is not None:
+                validated_data["category"] = rule.category
+            if apply_auto_tag and rule.default_account is not None and not splits_data:
+                validated_data["payment_way"] = rule.default_account.name
 
         if "entry_type" not in validated_data:
             validated_data["entry_type"] = self._resolve_entry_type(
@@ -810,3 +827,102 @@ class PayInstallmentSerializer(serializers.Serializer):
                 "Paying account must be a Bank, Wallet, or Gift Card account."
             )
         return account
+
+
+class MerchantTagRuleSerializer(serializers.ModelSerializer):
+    """Validates and serializes user-owned MerchantTagRule auto-tagging rules."""
+
+    category_name = serializers.CharField(
+        source="category.name", read_only=True, default=None
+    )
+    default_account_name = serializers.CharField(
+        source="default_account.name", read_only=True, default=None
+    )
+    keyword = serializers.CharField(max_length=100, trim_whitespace=True)
+    clean_merchant_name = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, default=""
+    )
+
+    class Meta:
+        model = MerchantTagRule
+        fields = (
+            "id",
+            "keyword",
+            "clean_merchant_name",
+            "category",
+            "category_name",
+            "default_account",
+            "default_account_name",
+            "is_active",
+            "created_at",
+        )
+        read_only_fields = ("id", "category_name", "default_account_name", "created_at")
+
+    def validate_keyword(self, value: str) -> str:
+        trimmed = value.strip()
+        if not trimmed:
+            raise serializers.ValidationError("Keyword cannot be empty.")
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        qs = MerchantTagRule.objects.filter(user=user, keyword__iexact=trimmed)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError(
+                f"Auto-tag rule for '{trimmed}' already exists."
+            )
+        return trimmed
+
+    def validate_category(self, category):
+        if category is None:
+            return None
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not category.is_default and category.user_id != getattr(user, "id", None):
+            raise serializers.ValidationError("Selected category is not available.")
+        return category
+
+    def validate_default_account(self, account):
+        if account is None:
+            return None
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if account.user_id != getattr(user, "id", None):
+            raise serializers.ValidationError("Selected account is not available.")
+        return account
+
+
+class BulkUpdateSerializer(serializers.Serializer):
+    """Validates bulk transaction tag/category/account/note updates."""
+
+    transaction_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        default=list,
+    )
+    apply_to_filtered = serializers.BooleanField(required=False, default=False)
+    filters = serializers.DictField(required=False, default=dict)
+    category_id = serializers.IntegerField(required=False, allow_null=True)
+    merchant_tag = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, allow_null=True
+    )
+    account_id = serializers.IntegerField(required=False, allow_null=True)
+    note_mode = serializers.ChoiceField(
+        choices=("append", "replace", ""), required=False, default=""
+    )
+    note_text = serializers.CharField(required=False, allow_blank=True, default="")
+    save_rule_keyword = serializers.CharField(
+        max_length=100, required=False, allow_blank=True, default=""
+    )
+
+
+class BulkDeleteSerializer(serializers.Serializer):
+    """Validates bulk transaction deletion by explicit IDs or active filters."""
+
+    transaction_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        required=False,
+        default=list,
+    )
+    apply_to_filtered = serializers.BooleanField(required=False, default=False)
+    filters = serializers.DictField(required=False, default=dict)
