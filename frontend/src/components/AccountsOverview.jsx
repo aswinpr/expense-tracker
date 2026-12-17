@@ -73,7 +73,7 @@ export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, o
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {liquidAccounts.map((acc) => {
             const bal = Number(acc.current_balance || 0);
-            return (<div key={acc.id} className="rounded-xl bg-white border border-slate-200 p-3.5 shadow-sm flex flex-col justify-between">
+            return (<div key={acc.id} className="rounded-2xl bg-white border border-[#E5E7EB] p-3.5 shadow-sm flex flex-col justify-between">
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div>
@@ -88,7 +88,7 @@ export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, o
                     Set Balance
                   </button>
                 </div>
-                <p className={`mt-3 text-lg font-bold ${bal >= 0 ? "text-slate-900" : "text-rose-600"}`}>
+                <p className={`mt-3 text-lg font-bold tabular-nums ${bal >= 0 ? "text-slate-900" : "text-rose-600"}`}>
                   {formatINR(acc.current_balance)}
                 </p>
               </div>
@@ -106,7 +106,7 @@ export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, o
             const barWidth = Math.min(100, Math.max(0, pct));
             const isOverLimit = hasLimit && avail < 0;
 
-            return (<div key={acc.id} className="rounded-xl bg-white border border-slate-200 p-3.5 shadow-sm flex flex-col justify-between">
+            return (<div key={acc.id} className="rounded-2xl bg-white border border-[#E5E7EB] p-3.5 shadow-sm flex flex-col justify-between">
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div>

@@ -341,7 +341,7 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
         <button type="button" disabled={saving} onClick={() => submitEntry(true)} className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50">
           Save &amp; Add Another
         </button>
-        <button type="submit" disabled={saving} className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+        <button type="submit" disabled={saving} className="rounded-xl bg-[#16A34A] px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
           {saving ? "Saving..." : "Save Entry"}
         </button>
       </div>
@@ -349,7 +349,7 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
 
     return (<>
       {/* Desktop Sticky Quick-Add Bar */}
-      <div className="hidden md:block sticky top-2 z-30 rounded-xl bg-white/95 backdrop-blur border border-indigo-200 p-4 shadow-md">
+      <div className="hidden md:block sticky top-16 z-20 rounded-2xl bg-white/95 backdrop-blur border border-[#E5E7EB] p-4 shadow-sm">
         {formContent}
       </div>
 

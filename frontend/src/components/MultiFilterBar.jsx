@@ -157,7 +157,7 @@ export default function MultiFilterBar({ filters, categories = [], paymentWays =
         return list;
     }, [filters, selectedWays, selectedCats, categories, onChange]);
 
-    return (<div className="rounded-xl bg-white border border-slate-200 p-4 shadow-sm space-y-3">
+    return (<div className="rounded-2xl bg-white border border-[#E5E7EB] p-4 shadow-sm space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-semibold text-slate-800">Multi-Filter</h3>
