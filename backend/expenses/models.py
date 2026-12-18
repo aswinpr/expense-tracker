@@ -25,9 +25,10 @@ DEFAULT_PAYMENT_WAYS = [
     "SBI Bank Account",
     "Kotak Bank Account",
     "Amazon Pay Wallet",
-    "Amazon Pay Later",
     "Amazon Gift Card",
+    "In-Hand Cash",
     "ICICI Credit Card",
+    "Amazon Pay Later",
     "Flipkart Pay Later",
 ]
 
@@ -42,12 +43,18 @@ class AccountCategory(models.TextChoices):
     BANK = "bank", "Bank"
     WALLET = "wallet", "Wallet"
     GIFT_CARD = "gift_card", "Gift Card"
+    CASH = "cash", "Cash"
     CREDIT_CARD = "credit_card", "Credit Card"
     PAY_LATER = "pay_later", "Pay Later"
 
 
 LIQUID_ACCOUNT_CATEGORIES = frozenset(
-    {AccountCategory.BANK, AccountCategory.WALLET, AccountCategory.GIFT_CARD}
+    {
+        AccountCategory.BANK,
+        AccountCategory.WALLET,
+        AccountCategory.GIFT_CARD,
+        AccountCategory.CASH,
+    }
 )
 CREDIT_ACCOUNT_CATEGORIES = frozenset(
     {AccountCategory.CREDIT_CARD, AccountCategory.PAY_LATER}
@@ -58,6 +65,7 @@ DEFAULT_ACCOUNTS = [
     ("Kotak Bank Account", AccountCategory.BANK),
     ("Amazon Pay Wallet", AccountCategory.WALLET),
     ("Amazon Gift Card", AccountCategory.GIFT_CARD),
+    ("In-Hand Cash", AccountCategory.CASH),
     ("ICICI Credit Card", AccountCategory.CREDIT_CARD),
     ("Amazon Pay Later", AccountCategory.PAY_LATER),
     ("Flipkart Pay Later", AccountCategory.PAY_LATER),

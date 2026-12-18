@@ -188,6 +188,33 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
         submitEntry(false);
     };
 
+    const cashAccount = accounts.find(
+        (a) => a.account_category === "cash" || a.name === "In-Hand Cash"
+    );
+    const cashBalance = cashAccount ? Number(cashAccount.current_balance || 0) : 0;
+    const enteredTotal = Number(amount) || 0;
+    const splitA1 = Number(splitAmount1) || 0;
+    const splitA2 = Number((enteredTotal - splitA1).toFixed(2));
+    let cashSpendAmount = 0;
+    if (entryType === "expense" && cashAccount) {
+        if (!isSplit && paymentWay === cashAccount.name) {
+            cashSpendAmount = enteredTotal;
+        }
+        else if (isSplit) {
+            if (String(splitAccount1Id) === String(cashAccount.id)) {
+                cashSpendAmount = splitA1;
+            }
+            else if (String(splitAccount2Id) === String(cashAccount.id)) {
+                cashSpendAmount = splitA2;
+            }
+        }
+    }
+    const showLowCashWarning =
+        entryType === "expense" &&
+        cashAccount &&
+        cashSpendAmount > 0 &&
+        cashSpendAmount > cashBalance;
+
     const formContent = (<form onSubmit={handleFormSubmit} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
@@ -215,6 +242,12 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
 
       {error && (<div className="rounded-lg bg-red-50 border border-red-200 px-3 py-1.5 text-xs text-red-700">
           {error}
+        </div>)}
+
+      {showLowCashWarning && (<div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-1.5 text-xs text-amber-800 flex items-center justify-between gap-2">
+          <span>
+            ⚠️ <strong>Low In-Hand Cash:</strong> Spending {formatINR(cashSpendAmount)} exceeds your current cash balance ({formatINR(cashBalance)}). You can still save and adjust your opening balance or log an ATM withdrawal later.
+          </span>
         </div>)}
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
@@ -316,7 +349,9 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
           <div>
             <label className="block text-[11px] font-medium text-purple-900">Primary Account</label>
             <select value={splitAccount1Id} onChange={(e) => setSplitAccount1Id(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs">
-              {accounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
+              {accounts.map((acc) => (<option key={acc.id} value={acc.id}>
+                  {acc.name} ({acc.is_credit ? (acc.available_credit !== null ? `Avail: ${formatINR(acc.available_credit)}` : `Used: ${formatINR(acc.used_amount)}`) : formatINR(acc.current_balance)})
+                </option>))}
             </select>
           </div>
           <div>
@@ -326,7 +361,9 @@ export default function QuickEntryBar({ categories = [], accounts = [], paymentW
           <div>
             <label className="block text-[11px] font-medium text-purple-900">Secondary Account</label>
             <select value={splitAccount2Id} onChange={(e) => setSplitAccount2Id(e.target.value)} className="mt-0.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs">
-              {accounts.map((acc) => (<option key={acc.id} value={acc.id}>{acc.name}</option>))}
+              {accounts.map((acc) => (<option key={acc.id} value={acc.id}>
+                  {acc.name} ({acc.is_credit ? (acc.available_credit !== null ? `Avail: ${formatINR(acc.available_credit)}` : `Used: ${formatINR(acc.used_amount)}`) : formatINR(acc.current_balance)})
+                </option>))}
             </select>
           </div>
           <div>

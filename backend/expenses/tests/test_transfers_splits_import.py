@@ -243,3 +243,89 @@ class TransfersSplitsImportTests(APITestCase):
             reverse("import-workbook-preview"), {"file": upload2}, format="multipart"
         )
         self.assertEqual(prev2.data["summary"]["new_rows"], 0)
+
+    def test_atm_withdrawal_transfer_cash_split_and_legacy_atm_preservation(self):
+        from datetime import date
+        from expenses.models import Transaction
+
+        cash = PaymentAccount.objects.get(user=self.user, name="In-Hand Cash")
+        cash.opening_balance = Decimal("1000.00")
+        cash.save()
+
+        # Legacy "ATM" transaction remains untouched
+        legacy_atm = Transaction.objects.create(
+            user=self.user,
+            amount=Decimal("2000.00"),
+            transaction_date=date(2025, 1, 10),
+            category=self.shopping,
+            payment_way="ATM",
+        )
+
+        # Bank -> In-Hand Cash ATM transfer (₹5,000)
+        tr_res = self.client.post(
+            self.tx_url,
+            {
+                "entry_type": EntryType.TRANSFER,
+                "amount": "5000.00",
+                "transaction_date": "2026-12-18",
+                "source_account": self.sbi.id,
+                "destination_account": cash.id,
+                "notes": "ATM Cash Withdrawal",
+            },
+            format="json",
+        )
+        self.assertEqual(tr_res.status_code, status.HTTP_201_CREATED)
+
+        # Cash + Wallet split payment (₹1,000 = ₹400 cash + ₹600 wallet)
+        sp_res = self.client.post(
+            self.tx_url,
+            {
+                "amount": "1000.00",
+                "transaction_date": "2026-12-18",
+                "category": self.shopping.id,
+                "splits": [
+                    {"account": cash.id, "amount": "400.00"},
+                    {"account": self.wallet.id, "amount": "600.00"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(sp_res.status_code, status.HTTP_201_CREATED)
+
+        acc_map = {
+            a["name"]: a for a in self.client.get(self.accounts_url).data["accounts"]
+        }
+        self.assertEqual(acc_map["SBI Bank Account"]["current_balance"], "45000.00")
+        self.assertEqual(acc_map["In-Hand Cash"]["current_balance"], "5600.00")
+        self.assertEqual(acc_map["Amazon Pay Wallet"]["current_balance"], "1400.00")
+
+        # Outflows count only legacy ATM (2000) + split (1000) = 3000 (transfer not counted)
+        sum_res = self.client.get(reverse("transaction-summary"))
+        self.assertEqual(sum_res.data["total_outflows"], "3000.00")
+        legacy_atm.refresh_from_db()
+        self.assertEqual(legacy_atm.payment_way, "ATM")
+
+        # Workbook importer classifies ATM WDL / ATM CASH as SBI -> In-Hand Cash transfer
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "All_Transactions"
+        ws.append(["Date", "Description", "Debit", "Credit", "UTR"])
+        ws.append(["2026-12-18", "ATM WDL/SBI/1234", "3000.00", "", "UTRATM1"])
+        ws.append(["2026-12-18", "ATM CASH WITHDRAWAL", "1500.00", "", "UTRATM2"])
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        upload = SimpleUploadedFile(
+            "atm.xlsx",
+            buf.read(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        prev = self.client.post(
+            reverse("import-workbook-preview"), {"file": upload}, format="multipart"
+        )
+        self.assertEqual(prev.status_code, status.HTTP_200_OK)
+        self.assertEqual(prev.data["summary"]["transfer_rows"], 2)
+        for row in prev.data["rows"]:
+            self.assertEqual(row["entry_type"], EntryType.TRANSFER)
+            self.assertEqual(row["source_account"], "SBI Bank Account")
+            self.assertEqual(row["destination_account"], "In-Hand Cash")

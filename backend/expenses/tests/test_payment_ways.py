@@ -33,7 +33,7 @@ class CustomPaymentWayTests(APITestCase):
         token = str(RefreshToken.for_user(user).access_token)
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
 
-    def test_list_returns_7_defaults_merged_with_user_customs(self):
+    def test_list_returns_8_defaults_merged_with_user_customs(self):
         self.client.post(
             self.pw_url,
             {"name": "  HDFC Credit Card  ", "default_entry_type": "expense"},
@@ -46,7 +46,7 @@ class CustomPaymentWayTests(APITestCase):
         for default_name in DEFAULT_PAYMENT_WAYS:
             self.assertIn(default_name, names)
         self.assertIn("HDFC Credit Card", names)
-        self.assertEqual(len(selectable), 8)
+        self.assertEqual(len(selectable), 9)
         self.assertEqual(res.data["filter_options"], names)
 
     def test_reject_empty_over_50_and_case_insensitive_duplicates(self):
@@ -103,7 +103,7 @@ class CustomPaymentWayTests(APITestCase):
         # User B does not see "Freelance" and cannot use it
         self._auth(self.user_b)
         bob_list = self.client.get(self.pw_url)
-        self.assertEqual(len(bob_list.data["selectable_options"]), 7)
+        self.assertEqual(len(bob_list.data["selectable_options"]), 8)
         bob_tx = self.client.post(
             self.tx_url,
             {

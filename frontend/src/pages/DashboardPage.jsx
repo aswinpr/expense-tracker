@@ -27,6 +27,7 @@ import MerchantRulesDrawer from "../components/MerchantRulesDrawer";
 import MultiFilterBar from "../components/MultiFilterBar";
 import PayEmiModal from "../components/PayEmiModal";
 import QuickEntryBar from "../components/QuickEntryBar";
+import ReconcileCashModal from "../components/ReconcileCashModal";
 import SummaryCards from "../components/SummaryCards";
 import TransactionFormModal from "../components/TransactionFormModal";
 import AnalyticsView from "../components/analytics/AnalyticsView";
@@ -80,6 +81,7 @@ export default function DashboardPage() {
     const [editingTx, setEditingTx] = useState(null);
     const [accountsData, setAccountsData] = useState(null);
     const [editingAccount, setEditingAccount] = useState(null);
+    const [reconcilingAccount, setReconcilingAccount] = useState(null);
     const [isRepayOpen, setIsRepayOpen] = useState(false);
     const [repayTargetAccount, setRepayTargetAccount] = useState(null);
     const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
@@ -332,7 +334,7 @@ export default function DashboardPage() {
       {activeNav === "accounts" && (<AccountsOverview accountsData={accountsData} onEditBalanceOrLimit={(acc) => setEditingAccount(acc)} onPayBill={(acc) => {
                 setRepayTargetAccount(acc);
                 setIsRepayOpen(true);
-            }} onAddAccount={() => setIsAddAccountOpen(true)}/>)}
+            }} onAddAccount={() => setIsAddAccountOpen(true)} onReconcileCash={(acc) => setReconcilingAccount(acc)}/>)}
 
       {activeNav === "emis" && (<ActiveEmis emis={emis} onPayInstallment={(plan, inst) => {
                 setPayingEmiPlan(plan);
@@ -342,7 +344,7 @@ export default function DashboardPage() {
       {activeNav === "dashboard" && (<>
           {/* Row 1: 4-Column KPI Sparkline Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <KpiSparklineCard title="Total Liquid Balance" value={totalLiquidCash} subtitle="SBI + Kotak + Wallet + Gift Card" badgeText="Liquid" badgeTone="emerald" icon="₹" sparkData={dailySpark} sparkColor="#16A34A"/>
+            <KpiSparklineCard title="Total Liquid Balance" value={totalLiquidCash} subtitle="SBI + Kotak + Wallet + Gift Card + Cash" badgeText="Liquid" badgeTone="emerald" icon="₹" sparkData={dailySpark} sparkColor="#16A34A"/>
             <KpiSparklineCard title="Credit & Pay-Later Dues" value={totalCreditDues} subtitle="ICICI + Amazon + Flipkart" badgeText={`Avail ₹${totalAvailableCredit.toLocaleString("en-IN")}`} badgeTone="amber" icon="💳" sparkData={dailySpark} sparkColor="#F59E0B"/>
             <KpiSparklineCard title="Total Monthly Spend" value={currentMonthSpend} subtitle="Current month outflows" badgeText="This Month" badgeTone="rose" icon="📉" sparkData={dailySpark} sparkColor="#E11D48"/>
             <KpiSparklineCard title="Active EMIs" value={emiMonthlyCommitment.toFixed(2)} subtitle={`Remaining Principal: ₹${emiRemainingPrincipal.toLocaleString("en-IN")}`} badgeText={`${activeEmis.length} active`} badgeTone="slate" icon="📅" sparkData={dailySpark} sparkColor="#6366F1"/>
@@ -422,6 +424,8 @@ export default function DashboardPage() {
         }} onSaved={refreshAll} editingTransaction={editingTx}/>
 
       <AccountBalanceModal account={editingAccount} onClose={() => setEditingAccount(null)} onSaved={loadAccounts}/>
+
+      <ReconcileCashModal account={reconcilingAccount} onClose={() => setReconcilingAccount(null)} onReconciled={refreshAll}/>
 
       <BillRepaymentModal isOpen={isRepayOpen} initialCreditAccount={repayTargetAccount} accounts={accountsData?.accounts || []} onClose={() => setIsRepayOpen(false)} onSaved={loadAccounts}/>
 

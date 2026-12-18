@@ -18,11 +18,58 @@ from .models import (
     Transaction,
     TransactionSplit,
     UserCategory,
+    UserPaymentWay,
     ensure_default_accounts_for_user,
     find_matching_merchant_rule,
 )
 
 ZERO = Decimal("0.00")
+
+IMPORT_ACCOUNT_ALIASES = {
+    "in-hand cash": "In-Hand Cash",
+    "in hand cash": "In-Hand Cash",
+    "cash": "In-Hand Cash",
+    "sbi": "SBI Bank Account",
+    "sbi bank": "SBI Bank Account",
+    "sbi bank account": "SBI Bank Account",
+    "kotak": "Kotak Bank Account",
+    "kotak bank": "Kotak Bank Account",
+    "kotak bank account": "Kotak Bank Account",
+    "amazon wallet": "Amazon Pay Wallet",
+    "amazon pay wallet": "Amazon Pay Wallet",
+    "amazon gift card": "Amazon Gift Card",
+    "gift card": "Amazon Gift Card",
+    "gift cards": "Amazon Gift Card",
+    "amazon pay later": "Amazon Pay Later",
+    "icici": "ICICI Credit Card",
+    "icici credit card": "ICICI Credit Card",
+    "flipkart pay later": "Flipkart Pay Later",
+}
+
+
+def resolve_account_from_column(
+    raw_value,
+    user_accounts: dict[str, str] | None = None,
+    user_payment_ways: dict[str, str] | None = None,
+) -> tuple[str, bool]:
+    """Resolve an optional Account / Payment Way cell to a canonical account name.
+
+    Returns (canonical_name, was_explicitly_matched). Blank or unrecognized values
+    fall back to ("SBI Bank Account", False).
+    """
+    if raw_value in (None, ""):
+        return "SBI Bank Account", False
+    cleaned = str(raw_value).strip()
+    if not cleaned:
+        return "SBI Bank Account", False
+    low = cleaned.lower()
+    if low in IMPORT_ACCOUNT_ALIASES:
+        return IMPORT_ACCOUNT_ALIASES[low], True
+    if user_accounts and low in user_accounts:
+        return user_accounts[low], True
+    if user_payment_ways and low in user_payment_ways:
+        return user_payment_ways[low], True
+    return "SBI Bank Account", False
 
 
 def _to_decimal(val) -> Decimal:
@@ -100,6 +147,9 @@ def _make_ref(sheet_tag: str, raw_ref, row_date: date, amount: Decimal, desc: st
 
 def _classify_sbi_transfer(desc: str, is_credit: bool) -> tuple[str, str, str] | None:
     low = desc.lower()
+    if "atm wdl" in low or "atm cash" in low:
+        if not is_credit:
+            return (EntryType.TRANSFER, "SBI Bank Account", "In-Hand Cash")
     if "amazonpayc" in low:
         return (EntryType.TRANSFER, "SBI Bank Account", "ICICI Credit Card")
     if "amazonpayl" in low:
@@ -113,7 +163,11 @@ def _classify_sbi_transfer(desc: str, is_credit: bool) -> tuple[str, str, str] |
     return None
 
 
-def _parse_all_transactions(rows: list[dict]) -> tuple[list[dict], int]:
+def _parse_all_transactions(
+    rows: list[dict],
+    user_accounts: dict[str, str] | None = None,
+    user_payment_ways: dict[str, str] | None = None,
+) -> tuple[list[dict], int]:
     parsed = []
     zero_count = 0
     for idx, row in enumerate(rows, start=1):
@@ -165,6 +219,10 @@ def _parse_all_transactions(rows: list[dict]) -> tuple[list[dict], int]:
         else:
             e_type = EntryType.INCOME if is_credit else EntryType.EXPENSE
             cat = str(_pick(row, "category", "for_what") or "Other").strip() or "Other"
+            raw_acc = _pick(row, "account", "payment_way", "payment_mode", "payment_account")
+            resolved_acc, explicit_acc = resolve_account_from_column(
+                raw_acc, user_accounts, user_payment_ways
+            )
             parsed.append(
                 {
                     "row_id": f"sbi-{idx}",
@@ -173,9 +231,10 @@ def _parse_all_transactions(rows: list[dict]) -> tuple[list[dict], int]:
                     "description": desc,
                     "amount": f"{amount:.2f}",
                     "entry_type": e_type,
-                    "source_account": "SBI Bank Account",
+                    "source_account": resolved_acc,
                     "destination_account": None,
-                    "payment_way": "SBI Bank Account",
+                    "payment_way": resolved_acc,
+                    "explicit_account": explicit_acc,
                     "category_name": cat,
                     "external_ref": ext_ref,
                     "splits": [],
@@ -352,12 +411,19 @@ def parse_statement_workbook(file_obj, filename: str, user) -> dict:
     zero_count = 0
     emi_plans: list[dict] = []
 
+    user_accounts = {
+        a.name.lower(): a.name for a in PaymentAccount.objects.filter(user=user)
+    }
+    user_payment_ways = {
+        p.name.lower(): p.name for p in UserPaymentWay.objects.filter(user=user)
+    }
+
     if lower_name.endswith(".csv"):
         text = file_obj.read().decode("utf-8-sig", errors="replace")
         reader = csv.DictReader(io.StringIO(text))
         csv_rows = [{_norm_header(k): v for k, v in r.items()} for r in reader]
         sheets_detected = ["CSV"]
-        parsed, zc = _parse_all_transactions(csv_rows)
+        parsed, zc = _parse_all_transactions(csv_rows, user_accounts, user_payment_ways)
         all_rows.extend(parsed)
         zero_count += zc
     else:
@@ -367,7 +433,11 @@ def parse_statement_workbook(file_obj, filename: str, user) -> dict:
 
         amazon_sigs: list[tuple[date, Decimal, str]] = []
         if "all_transactions" in sheet_map:
-            sbi_parsed, zc = _parse_all_transactions(_sheet_rows_as_dicts(sheet_map["all_transactions"]))
+            sbi_parsed, zc = _parse_all_transactions(
+                _sheet_rows_as_dicts(sheet_map["all_transactions"]),
+                user_accounts,
+                user_payment_ways,
+            )
             all_rows.extend(sbi_parsed)
             zero_count += zc
         if "amazon" in sheet_map:
@@ -384,7 +454,11 @@ def parse_statement_workbook(file_obj, filename: str, user) -> dict:
 
         # Fallback: if workbook has custom sheet names only, parse first sheet as general statement
         if not any(k in sheet_map for k in ("all_transactions", "amazon", "icici credit card")) and wb.sheetnames:
-            fallback_parsed, zc = _parse_all_transactions(_sheet_rows_as_dicts(wb[wb.sheetnames[0]]))
+            fallback_parsed, zc = _parse_all_transactions(
+                _sheet_rows_as_dicts(wb[wb.sheetnames[0]]),
+                user_accounts,
+                user_payment_ways,
+            )
             all_rows.extend(fallback_parsed)
             zero_count += zc
 
@@ -403,7 +477,11 @@ def parse_statement_workbook(file_obj, filename: str, user) -> dict:
                     row["merchant_tag"] = rule.clean_merchant_name
                 if rule.category is not None:
                     row["category_name"] = rule.category.name
-                if rule.default_account is not None and not row.get("splits"):
+                if (
+                    rule.default_account is not None
+                    and not row.get("splits")
+                    and not row.get("explicit_account")
+                ):
                     row["payment_way"] = rule.default_account.name
                     row["source_account"] = rule.default_account.name
         if row["external_ref"] in existing_refs:

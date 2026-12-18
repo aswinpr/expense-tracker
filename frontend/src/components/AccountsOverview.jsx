@@ -4,6 +4,7 @@ const CATEGORY_LABELS = {
     bank: "Bank Account",
     wallet: "Wallet",
     gift_card: "Gift Card",
+    cash: "Cash",
     credit_card: "Credit Card",
     pay_later: "Pay Later",
 };
@@ -16,7 +17,7 @@ function getUtilizationBarColor(pct) {
     return "bg-emerald-500";
 }
 
-export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, onPayBill, onAddAccount, }) {
+export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, onPayBill, onAddAccount, onReconcileCash, }) {
     if (!accountsData || !accountsData.accounts) {
         return null;
     }
@@ -80,7 +81,8 @@ export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, o
                     <p className="text-sm font-semibold text-slate-900">
                       {acc.name}
                     </p>
-                    <span className="inline-block mt-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                    <span className={`inline-block mt-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ${acc.account_category === "cash" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                      {acc.account_category === "cash" ? "💵 " : ""}
                       {CATEGORY_LABELS[acc.account_category] || acc.account_category}
                     </span>
                   </div>
@@ -92,9 +94,14 @@ export default function AccountsOverview({ accountsData, onEditBalanceOrLimit, o
                   {formatINR(acc.current_balance)}
                 </p>
               </div>
-              <p className="mt-2 text-[11px] text-slate-400">
-                Opening: {formatINR(acc.opening_balance)}
-              </p>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <p className="text-[11px] text-slate-400">
+                  Opening: {formatINR(acc.opening_balance)}
+                </p>
+                {acc.account_category === "cash" && onReconcileCash && (<button type="button" onClick={() => onReconcileCash(acc)} className="text-[11px] font-semibold text-emerald-700 hover:underline">
+                    Reconcile
+                  </button>)}
+              </div>
             </div>);
         })}
 

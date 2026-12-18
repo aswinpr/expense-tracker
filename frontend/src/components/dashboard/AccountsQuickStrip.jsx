@@ -35,7 +35,11 @@ export default function AccountsQuickStrip({ accounts = [], onEditBalanceOrLimit
                     {acc.name}
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    {isCredit ? "Credit / Pay Later" : "Liquid Account"}
+                    {isCredit
+                ? "Credit / Pay Later"
+                : acc.account_category === "cash"
+                    ? "💵 Cash on Hand"
+                    : "Liquid Account"}
                   </p>
                 </div>
                 <button type="button" onClick={() => onEditBalanceOrLimit(acc)} className="text-[11px] font-semibold text-[#16A34A] hover:underline shrink-0">

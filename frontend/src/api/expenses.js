@@ -3,9 +3,10 @@ export const PAYMENT_WAYS = [
     "SBI Bank Account",
     "Kotak Bank Account",
     "Amazon Pay Wallet",
-    "Amazon Pay Later",
     "Amazon Gift Card",
+    "In-Hand Cash",
     "ICICI Credit Card",
+    "Amazon Pay Later",
     "Flipkart Pay Later",
 ];
 function buildQueryParams(filters) {
@@ -149,4 +150,9 @@ export async function downloadTransactionsCsv(filters = {}, filename = "expenses
     link.click();
     link.remove();
     window.URL.revokeObjectURL(url);
+}
+
+export async function reconcileCashAccount(accountId, payload) {
+    const res = await apiClient.post(`/accounts/${accountId}/reconcile-cash/`, payload);
+    return res.data;
 }

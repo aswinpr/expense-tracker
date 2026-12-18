@@ -926,3 +926,16 @@ class BulkDeleteSerializer(serializers.Serializer):
     )
     apply_to_filtered = serializers.BooleanField(required=False, default=False)
     filters = serializers.DictField(required=False, default=dict)
+
+
+class CashReconcileSerializer(serializers.Serializer):
+    """Validates physical cash count reconciliation input."""
+
+    actual_balance = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.00")
+    )
+    create_adjustment = serializers.BooleanField(required=False, default=True)
+    transaction_date = serializers.DateField(required=False)
+    notes = serializers.CharField(
+        max_length=255, required=False, allow_blank=True, default=""
+    )

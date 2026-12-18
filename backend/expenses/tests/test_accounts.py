@@ -261,3 +261,42 @@ class PaymentAccountTests(APITestCase):
         acc_map = {a["name"]: a for a in res.data["accounts"]}
         self.assertEqual(acc_map["Amazon Pay Wallet"]["current_balance"], "-450.00")
         self.assertEqual(acc_map["Amazon Gift Card"]["current_balance"], "-250.00")
+
+    def test_in_hand_cash_opening_balance_and_liquid_total(self):
+        res = self.client.get(self.accounts_url)
+        cash = next(a for a in res.data["accounts"] if a["name"] == "In-Hand Cash")
+        self.assertEqual(cash["account_category"], "cash")
+        self.assertFalse(cash["is_credit"])
+
+        self.client.patch(
+            reverse("account-detail", args=[cash["id"]]),
+            {"opening_balance": "2000.00"},
+            format="json",
+        )
+        self.client.post(
+            self.tx_url,
+            {
+                "amount": "350.00",
+                "transaction_date": "2026-12-18",
+                "category": self.food.id,
+                "payment_way": "In-Hand Cash",
+            },
+            format="json",
+        )
+        self.client.post(
+            self.tx_url,
+            {
+                "amount": "500.00",
+                "transaction_date": "2026-12-18",
+                "category": self.food.id,
+                "payment_way": "In-Hand Cash",
+                "entry_type": EntryType.INCOME,
+            },
+            format="json",
+        )
+        after = self.client.get(self.accounts_url)
+        after_cash = next(
+            a for a in after.data["accounts"] if a["name"] == "In-Hand Cash"
+        )
+        self.assertEqual(after_cash["current_balance"], "2150.00")
+        self.assertEqual(after.data["summary"]["total_liquid_cash"], "2150.00")

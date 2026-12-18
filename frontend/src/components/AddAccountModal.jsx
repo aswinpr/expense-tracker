@@ -118,6 +118,7 @@ export default function AddAccountModal({ isOpen, onClose, onCreated }) {
                     <option value="bank">Bank Account</option>
                     <option value="wallet">Wallet</option>
                     <option value="gift_card">Gift Card</option>
+                    <option value="cash">Cash</option>
                   </>) : (<>
                     <option value="credit_card">Credit Card</option>
                     <option value="pay_later">Pay Later</option>

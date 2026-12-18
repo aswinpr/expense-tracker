@@ -7,6 +7,7 @@ from django.db import transaction as db_transaction
 from django.db.models import Count, DecimalField, OuterRef, ProtectedError, Q, Subquery, Sum
 from django.db.models.functions import Coalesce, ExtractMonth, ExtractYear
 from django.http import HttpResponse
+from django.utils import timezone
 from rest_framework import generics, mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -24,6 +25,7 @@ from .models import (
     CREDIT_PAYMENT_WAYS,
     DEFAULT_PAYMENT_WAYS,
     INFLOW_PAYMENT_WAYS,
+    AccountCategory,
     BillRepayment,
     EMIInstallment,
     EMIPlan,
@@ -42,6 +44,7 @@ from .serializers import (
     BillRepaymentSerializer,
     BulkDeleteSerializer,
     BulkUpdateSerializer,
+    CashReconcileSerializer,
     ConvertToEMISerializer,
     CreateEMISerializer,
     EMIPlanSerializer,
@@ -473,6 +476,94 @@ class BillRepaymentCreateView(APIView):
         return Response(
             BillRepaymentSerializer(repayment, context={"request": request}).data,
             status=status.HTTP_201_CREATED,
+        )
+
+
+class CashReconcileView(APIView):
+    """Computes physical cash variance and optionally logs a Cash Adjustment / Misc transaction."""
+
+    def post(self, request, pk):
+        try:
+            account = _annotated_accounts_queryset(request.user).get(pk=pk)
+        except PaymentAccount.DoesNotExist:
+            return Response(
+                {"detail": "Account not found."}, status=status.HTTP_404_NOT_FOUND
+            )
+
+        if account.account_category != AccountCategory.CASH:
+            return Response(
+                {"detail": "Cash reconciliation is only available for Cash accounts."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        serializer = CashReconcileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        serialized_acc = PaymentAccountSerializer(
+            account, context={"request": request}
+        ).data
+        app_balance = Decimal(serialized_acc["current_balance"])
+        actual_balance = data["actual_balance"]
+        difference = actual_balance - app_balance
+
+        adjustment_type = "none"
+        adjustment_amount = ZERO
+        if difference < ZERO:
+            adjustment_type = EntryType.EXPENSE
+            adjustment_amount = abs(difference)
+        elif difference > ZERO:
+            adjustment_type = EntryType.INCOME
+            adjustment_amount = difference
+
+        created_tx_id = None
+        new_balance = app_balance
+
+        if data.get("create_adjustment", True) and difference != ZERO:
+            tx_date = data.get("transaction_date") or timezone.localdate()
+            notes = (data.get("notes") or "").strip() or "Cash reconciliation adjustment"
+            with db_transaction.atomic():
+                category = UserCategory.objects.filter(
+                    Q(user=request.user) | Q(user__isnull=True, is_default=True),
+                    name__iexact="Cash Adjustment / Misc",
+                ).first()
+                if category is None:
+                    category = UserCategory.objects.create(
+                        user=request.user,
+                        name="Cash Adjustment / Misc",
+                        is_default=False,
+                    )
+                tx = Transaction.objects.create(
+                    user=request.user,
+                    entry_type=adjustment_type,
+                    transaction_date=tx_date,
+                    amount=adjustment_amount,
+                    category=category,
+                    payment_way=account.name,
+                    account=account,
+                    notes=notes,
+                )
+                created_tx_id = tx.id
+            refreshed = _annotated_accounts_queryset(request.user).get(pk=pk)
+            new_balance = Decimal(
+                PaymentAccountSerializer(refreshed, context={"request": request}).data[
+                    "current_balance"
+                ]
+            )
+
+        return Response(
+            {
+                "account_id": account.id,
+                "account_name": account.name,
+                "app_balance": _fmt_dec(app_balance),
+                "actual_balance": _fmt_dec(actual_balance),
+                "difference": _fmt_dec(difference),
+                "adjustment_type": adjustment_type,
+                "adjustment_amount": _fmt_dec(adjustment_amount),
+                "transaction_id": created_tx_id,
+                "new_balance": _fmt_dec(new_balance),
+            },
+            status=status.HTTP_200_OK,
         )
 
 

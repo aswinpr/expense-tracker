@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     BillRepaymentCreateView,
+    CashReconcileView,
     CategoryViewSet,
     EMIListCreateView,
     EMIPayInstallmentView,
@@ -35,6 +36,7 @@ urlpatterns = [
     path("accounts/", PaymentAccountListCreateView.as_view(), name="account-list"),
     path("accounts/<int:pk>/", PaymentAccountDetailView.as_view(), name="account-detail"),
     path("accounts/<int:pk>/repay/", BillRepaymentCreateView.as_view(), name="account-repay"),
+    path("accounts/<int:pk>/reconcile-cash/", CashReconcileView.as_view(), name="account-reconcile-cash"),
     path("emis/", EMIListCreateView.as_view(), name="emi-list"),
     path("emis/<int:pk>/pay-installment/", EMIPayInstallmentView.as_view(), name="emi-pay-installment"),
     path("import/workbook/preview/", WorkbookPreviewView.as_view(), name="import-workbook-preview"),
